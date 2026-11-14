@@ -176,6 +176,28 @@ export default function AdminDashboard() {
   const [importing, setImporting] = useState(false);
   const [importProgress, setImportProgress] = useState({ done: 0, total: 0 });
 
+  // Bulk Selection & Bulk Edit State
+  const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
+  const [showBulkEditModal, setShowBulkEditModal] = useState(false);
+  const [bulkApplying, setBulkApplying] = useState(false);
+  const [bulkProgress, setBulkProgress] = useState({ done: 0, total: 0 });
+
+  // Fields to update in Bulk Edit
+  const [bulkUpdateClass, setBulkUpdateClass] = useState(true);
+  const [bulkTargetClass, setBulkTargetClass] = useState('');
+  const [bulkCustomClass, setBulkCustomClass] = useState('');
+  const [bulkTeacherClassMode, setBulkTeacherClassMode] = useState<'add' | 'replace'>('replace');
+
+  const [bulkUpdateJurusan, setBulkUpdateJurusan] = useState(false);
+  const [bulkTargetJurusan, setBulkTargetJurusan] = useState('');
+  const [bulkCustomJurusan, setBulkCustomJurusan] = useState('');
+
+  const [bulkUpdateJenjang, setBulkUpdateJenjang] = useState(false);
+  const [bulkTargetJenjang, setBulkTargetJenjang] = useState('');
+
+  const [bulkUpdateStatus, setBulkUpdateStatus] = useState(false);
+  const [bulkTargetStatus, setBulkTargetStatus] = useState<'active' | 'inactive'>('active');
+
   useEffect(() => {
     fetchAllData();
     loadConfigs();
@@ -773,12 +795,16 @@ export default function AdminDashboard() {
 
   // ================= UNDUH SELURUH / HASIL FILTER DATA PENGGUNA KE EXCEL =================
   const handleExportUsersToExcel = () => {
-    if (filteredUsers.length === 0) {
+    const targetUsers = selectedUserIds.length > 0
+      ? filteredUsers.filter((u) => selectedUserIds.includes(u.id))
+      : filteredUsers;
+
+    if (targetUsers.length === 0) {
       alert('Tidak ada data pengguna yang dapat diunduh sesuai filter.');
       return;
     }
 
-    const exportData = filteredUsers.map((u, index) => {
+    const exportData = targetUsers.map((u, index) => {
       const profileObj = Array.isArray(u.user_profiles) ? u.user_profiles[0] : u.user_profiles;
       const fullName = profileObj?.full_name || 'Tanpa Nama';
       const profileId = profileObj?.id;
@@ -863,7 +889,11 @@ export default function AdminDashboard() {
     const fileName = `Data_Pengguna_Budi_Utomo${roleSuffix}${classSuffix}_${dateStr}.xlsx`;
 
     XLSX.writeFile(wb, fileName);
-    showToast(`✅ Berhasil mengunduh ${exportData.length} data pengguna ke file Excel!`);
+    showToast(
+      `✅ Berhasil mengunduh ${exportData.length} data pengguna${
+        selectedUserIds.length > 0 ? ' terpilih' : ''
+      } ke file Excel!`
+    );
   };
 
   const handleExcelFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1051,6 +1081,220 @@ export default function AdminDashboard() {
     };
   }, [users]);
 
+  // ================= BULK SELECTION & BULK ACTIONS =================
+  const isAllFilteredSelected = useMemo(() => {
+    if (filteredUsers.length === 0) return false;
+    return filteredUsers.every((u) => selectedUserIds.includes(u.id));
+  }, [filteredUsers, selectedUserIds]);
+
+  const isSomeFilteredSelected = useMemo(() => {
+    return filteredUsers.some((u) => selectedUserIds.includes(u.id)) && !isAllFilteredSelected;
+  }, [filteredUsers, selectedUserIds, isAllFilteredSelected]);
+
+  const handleToggleSelectAll = () => {
+    if (isAllFilteredSelected) {
+      const filteredSet = new Set(filteredUsers.map((u) => u.id));
+      setSelectedUserIds((prev) => prev.filter((id) => !filteredSet.has(id)));
+    } else {
+      const filteredIds = filteredUsers.map((u) => u.id);
+      setSelectedUserIds((prev) => Array.from(new Set([...prev, ...filteredIds])));
+    }
+  };
+
+  const handleToggleSelectUser = (userId: string) => {
+    setSelectedUserIds((prev) =>
+      prev.includes(userId) ? prev.filter((id) => id !== userId) : [...prev, userId]
+    );
+  };
+
+  const selectedUsersList = useMemo(() => {
+    return users.filter((u) => selectedUserIds.includes(u.id));
+  }, [users, selectedUserIds]);
+
+  const selectedStudentsCount = useMemo(() => {
+    return selectedUsersList.filter((u) => u.role === 'siswa').length;
+  }, [selectedUsersList]);
+
+  const selectedTeachersCount = useMemo(() => {
+    return selectedUsersList.filter((u) => u.role === 'guru').length;
+  }, [selectedUsersList]);
+
+  const handleBulkToggleStatus = async (targetActive: boolean) => {
+    if (selectedUserIds.length === 0) return;
+    const actionName = targetActive ? 'mengaktifkan' : 'menonaktifkan';
+    if (!confirm(`Yakin ingin ${actionName} ${selectedUserIds.length} akun pengguna terpilih sekaligus?`)) {
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const { error } = await supabase
+        .from('users')
+        .update({ is_active: targetActive })
+        .in('id', selectedUserIds);
+
+      if (error) throw error;
+
+      setUsers((prev) =>
+        prev.map((u) => (selectedUserIds.includes(u.id) ? { ...u, is_active: targetActive } : u))
+      );
+      showToast(`✅ Berhasil ${actionName} ${selectedUserIds.length} akun!`);
+      setSelectedUserIds([]);
+    } catch (err: any) {
+      alert(`Gagal memperbarui status akun: ${err.message}`);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const openBulkEditModal = () => {
+    if (selectedUserIds.length === 0) {
+      alert('Pilih minimal satu akun pengguna terlebih dahulu melalui centang di tabel.');
+      return;
+    }
+    setBulkUpdateClass(true);
+    setBulkTargetClass(allAvailableClasses[0] || 'Kelas VII');
+    setBulkCustomClass('');
+    setBulkTeacherClassMode('replace');
+
+    setBulkUpdateJurusan(false);
+    setBulkTargetJurusan(masterData.jurusan[0] || 'Bisnis Digital');
+    setBulkCustomJurusan('');
+
+    setBulkUpdateJenjang(false);
+    setBulkTargetJenjang(masterData.jenjang[0] || 'SMK Budi Utomo');
+
+    setBulkUpdateStatus(false);
+    setBulkTargetStatus('active');
+
+    setShowBulkEditModal(true);
+  };
+
+  const handleApplyBulkEdit = async () => {
+    if (selectedUserIds.length === 0) return;
+
+    const finalClass = bulkTargetClass === '__CUSTOM__' ? bulkCustomClass.trim() : bulkTargetClass.trim();
+    const finalJurusan = bulkTargetJurusan === '__CUSTOM__' ? bulkCustomJurusan.trim() : bulkTargetJurusan.trim();
+    const finalJenjang = bulkTargetJenjang.trim();
+    const finalStatus = bulkTargetStatus === 'active';
+
+    if (!bulkUpdateClass && !bulkUpdateJurusan && !bulkUpdateJenjang && !bulkUpdateStatus) {
+      alert('Pilih minimal satu data yang ingin diperbarui (Kelas, Jurusan, Jenjang, atau Status).');
+      return;
+    }
+    if (bulkUpdateClass && !finalClass) {
+      alert('Silakan pilih atau ketik nama kelas tujuan.');
+      return;
+    }
+    if (bulkUpdateJurusan && !finalJurusan) {
+      alert('Silakan pilih atau ketik nama jurusan tujuan.');
+      return;
+    }
+    if (bulkUpdateJenjang && !finalJenjang) {
+      alert('Silakan pilih jenjang / unit sekolah tujuan.');
+      return;
+    }
+
+    setBulkApplying(true);
+    setBulkProgress({ done: 0, total: selectedUsersList.length });
+
+    try {
+      // 1. Batch update users status if chosen
+      if (bulkUpdateStatus) {
+        await supabase
+          .from('users')
+          .update({ is_active: finalStatus })
+          .in('id', selectedUserIds);
+      }
+
+      // 2. Loop through selected users and update role-specific data
+      for (let i = 0; i < selectedUsersList.length; i++) {
+        const u = selectedUsersList[i];
+        const profileObj = Array.isArray(u.user_profiles) ? u.user_profiles[0] : u.user_profiles;
+        const profileId = profileObj?.id;
+
+        if (!profileId) {
+          setBulkProgress((p) => ({ ...p, done: i + 1 }));
+          continue;
+        }
+
+        // Handle Siswa
+        if (u.role === 'siswa') {
+          const existingStudent = studentsMap[profileId];
+          const existingNotes = parseStudentNotes(existingStudent);
+          const updatedNotes = { ...existingNotes };
+
+          if (bulkUpdateClass) updatedNotes.kelas = finalClass;
+          if (bulkUpdateJurusan) updatedNotes.jurusan = finalJurusan;
+          if (bulkUpdateJenjang) updatedNotes.jenjang = finalJenjang;
+
+          const effectiveJenjang = updatedNotes.jenjang || existingNotes.jenjang || masterData.jenjang[0] || 'SMK Budi Utomo';
+          const eduLevel = effectiveJenjang.includes('SMP') ? 'SMP' : 'SMA';
+
+          if (existingStudent?.id) {
+            await supabase
+              .from('students')
+              .update({
+                education_level: eduLevel,
+                notes: JSON.stringify(updatedNotes),
+              })
+              .eq('id', existingStudent.id);
+          } else {
+            await supabase.from('students').insert({
+              profile_id: profileId,
+              education_level: eduLevel,
+              notes: JSON.stringify(updatedNotes),
+            });
+          }
+        }
+
+        // Handle Guru
+        if (u.role === 'guru' && bulkUpdateClass) {
+          const existingTeacher = teachersMap[profileId];
+          let currentClasses = parseTeacherClasses(existingTeacher);
+          if (bulkTeacherClassMode === 'add') {
+            if (!currentClasses.includes(finalClass)) {
+              currentClasses = [...currentClasses, finalClass];
+            }
+          } else {
+            currentClasses = [finalClass];
+          }
+
+          const certPayload = {
+            assigned_classes: currentClasses,
+            updated_at: new Date().toISOString(),
+          };
+
+          if (existingTeacher?.id) {
+            await supabase
+              .from('teachers')
+              .update({
+                certifications: JSON.stringify(certPayload),
+              })
+              .eq('id', existingTeacher.id);
+          } else {
+            await supabase.from('teachers').insert({
+              profile_id: profileId,
+              position: 'Guru / Wali Kelas',
+              certifications: JSON.stringify(certPayload),
+            });
+          }
+        }
+
+        setBulkProgress((p) => ({ ...p, done: i + 1 }));
+      }
+
+      await fetchAllData();
+      setShowBulkEditModal(false);
+      setSelectedUserIds([]);
+      showToast(`🎉 Sukses memperbarui ${selectedUsersList.length} akun sekaligus!`);
+    } catch (err: any) {
+      alert(`Terjadi kesalahan saat pembaruan massal: ${err.message}`);
+    } finally {
+      setBulkApplying(false);
+    }
+  };
+
   const getRoleBadge = (role: string) => {
     switch (role) {
       case 'admin':
@@ -1179,33 +1423,6 @@ export default function AdminDashboard() {
         </div>
       </header>
 
-      {/* Supabase RLS Fix Notification for Admin */}
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-4">
-        <div className="bg-gradient-to-r from-blue-50 to-indigo-50 border border-blue-200 rounded-2xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-2xs">
-          <div className="flex items-center gap-3">
-            <span className="text-2xl">🛡️</span>
-            <div>
-              <h4 className="text-xs sm:text-sm font-bold text-slate-900">
-                Penting: Sinkronisasi Izin Akses Yayasan & Kepala Sekolah (Supabase RLS)
-              </h4>
-              <p className="text-[11px] sm:text-xs text-slate-600">
-                Pastikan RLS Supabase sudah mengizinkan role Yayasan & Kepsek agar informasi aktivitas dan absensi siswa tidak kosong (0).
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              navigator.clipboard.writeText(`-- Perbaikan RLS Supabase untuk Semua Peran\nALTER TABLE public.activities DISABLE ROW LEVEL SECURITY;\nALTER TABLE public.attendance DISABLE ROW LEVEL SECURITY;\nALTER TABLE public.evaluations DISABLE ROW LEVEL SECURITY;`);
-              alert("✅ Skrip SQL Perbaikan RLS telah disalin! Buka Supabase Studio > SQL Editor lalu Paste dan Run.");
-            }}
-            className="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shrink-0 cursor-pointer shadow-xs"
-          >
-            📋 Salin Skrip Perbaikan SQL
-          </button>
-        </div>
-      </div>
-
       {/* Toast Notification */}
       {toastMessage && (
         <div className="fixed bottom-6 right-6 z-50 bg-emerald-600 text-white px-5 py-3 rounded-2xl shadow-xl flex items-center gap-3 animate-in fade-in slide-in-from-bottom-4 duration-300">
@@ -1296,10 +1513,14 @@ export default function AdminDashboard() {
                   type="button"
                   onClick={handleExportUsersToExcel}
                   className="flex items-center justify-center gap-2 bg-teal-600 hover:bg-teal-700 text-white px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold shadow-xs transition-colors cursor-pointer"
-                  title="Unduh seluruh data pengguna atau hasil filter saat ini dalam bentuk file Excel (.xlsx)"
+                  title="Unduh seluruh data pengguna atau akun yang dipilih dalam bentuk file Excel (.xlsx)"
                 >
                   <Download size={16} />
-                  <span>Unduh Data (Excel .xlsx)</span>
+                  <span>
+                    {selectedUserIds.length > 0
+                      ? `Unduh ${selectedUserIds.length} Terpilih (Excel)`
+                      : 'Unduh Data (Excel .xlsx)'}
+                  </span>
                 </button>
 
                 <button
@@ -1320,12 +1541,147 @@ export default function AdminDashboard() {
               </div>
             </div>
 
+            {/* Quick Multi-select Bar */}
+            <div className="flex items-center justify-between gap-3 text-xs text-slate-500 px-1">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="font-semibold text-slate-600">Pilih Cepat:</span>
+                <button
+                  type="button"
+                  onClick={handleToggleSelectAll}
+                  className="font-bold text-purple-700 hover:text-purple-800 underline cursor-pointer"
+                >
+                  {isAllFilteredSelected
+                    ? 'Batal Pilih Semua yang Tampil'
+                    : `Pilih Semua yang Tampil (${filteredUsers.length})`}
+                </button>
+                {selectedRole !== 'siswa' && roleCounts.siswa > 0 && (
+                  <>
+                    <span>•</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const siswaIds = users.filter((u) => u.role === 'siswa').map((u) => u.id);
+                        setSelectedUserIds(siswaIds);
+                      }}
+                      className="font-bold text-blue-600 hover:text-blue-800 underline cursor-pointer"
+                    >
+                      Pilih Seluruh Siswa ({roleCounts.siswa})
+                    </button>
+                  </>
+                )}
+                {selectedRole !== 'guru' && roleCounts.guru > 0 && (
+                  <>
+                    <span>•</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const guruIds = users.filter((u) => u.role === 'guru').map((u) => u.id);
+                        setSelectedUserIds(guruIds);
+                      }}
+                      className="font-bold text-teal-600 hover:text-teal-800 underline cursor-pointer"
+                    >
+                      Pilih Seluruh Guru ({roleCounts.guru})
+                    </button>
+                  </>
+                )}
+              </div>
+
+              {selectedUserIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedUserIds([])}
+                  className="font-semibold text-red-600 hover:text-red-700 cursor-pointer"
+                >
+                  Hapus Pilihan ({selectedUserIds.length})
+                </button>
+              )}
+            </div>
+
+            {/* Sticky/Prominent Bulk Action Floating Banner */}
+            {selectedUserIds.length > 0 && (
+              <div className="bg-gradient-to-r from-purple-50 via-indigo-50 to-purple-50 border-2 border-purple-300 rounded-2xl p-4 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 shadow-md animate-in fade-in slide-in-from-top-2 duration-200">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-purple-600 text-white flex items-center justify-center font-black text-base shadow-xs shrink-0">
+                    {selectedUserIds.length}
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <p className="text-sm font-extrabold text-purple-950">
+                        {selectedUserIds.length} Pengguna Terpilih
+                      </p>
+                      <span className="text-[11px] font-bold text-purple-700 bg-purple-200/70 px-2 py-0.5 rounded-md">
+                        {selectedStudentsCount} Siswa • {selectedTeachersCount} Guru
+                        {selectedUserIds.length - selectedStudentsCount - selectedTeachersCount > 0 &&
+                          ` • ${selectedUserIds.length - selectedStudentsCount - selectedTeachersCount} Lainnya`}
+                      </span>
+                    </div>
+                    <p className="text-xs text-purple-700 mt-0.5">
+                      Pilih aksi serentak untuk mengubah kelas, jurusan, jenjang, atau status aktif sekaligus.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={openBulkEditModal}
+                    className="flex items-center justify-center gap-1.5 bg-purple-600 hover:bg-purple-700 text-white px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all shadow-xs cursor-pointer hover:shadow-md"
+                  >
+                    <Edit3 size={16} />
+                    <span>Ubah Data Sekaligus (Bulk Edit)</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleBulkToggleStatus(true)}
+                    className="flex items-center justify-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all shadow-xs cursor-pointer"
+                    title="Aktifkan seluruh akun yang dicentang"
+                  >
+                    <CheckCircle size={15} />
+                    <span>Aktifkan</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleBulkToggleStatus(false)}
+                    className="flex items-center justify-center gap-1.5 bg-amber-600 hover:bg-amber-700 text-white px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all shadow-xs cursor-pointer"
+                    title="Nonaktifkan seluruh akun yang dicentang"
+                  >
+                    <XCircle size={15} />
+                    <span>Nonaktifkan</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setSelectedUserIds([])}
+                    className="flex items-center justify-center gap-1 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 px-3 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer"
+                    title="Batalkan pilihan"
+                  >
+                    <X size={15} />
+                    <span>Batal</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Users Table */}
             <div className="bg-white rounded-2xl shadow-xs border border-slate-200 overflow-hidden">
               <div className="overflow-x-auto">
                 <table className="min-w-full divide-y divide-slate-200">
                   <thead className="bg-slate-50">
                     <tr>
+                      <th className="w-12 px-4 py-3.5 text-center">
+                        <input
+                          type="checkbox"
+                          checked={isAllFilteredSelected}
+                          ref={(el) => {
+                            if (el) el.indeterminate = isSomeFilteredSelected;
+                          }}
+                          onChange={handleToggleSelectAll}
+                          className="w-4 h-4 rounded text-purple-600 focus:ring-purple-500 cursor-pointer"
+                          title={isAllFilteredSelected ? 'Batal pilih semua' : 'Pilih semua akun yang tampil'}
+                        />
+                      </th>
                       <th className="px-5 py-3.5 text-left text-xs font-bold text-slate-500 uppercase tracking-wider">
                         Pengguna & Email
                       </th>
@@ -1346,13 +1702,13 @@ export default function AdminDashboard() {
                   <tbody className="bg-white divide-y divide-slate-200">
                     {loading ? (
                       <tr>
-                        <td colSpan={5} className="px-6 py-10 text-center text-sm text-slate-500">
+                        <td colSpan={6} className="px-6 py-10 text-center text-sm text-slate-500">
                           Memuat data seluruh pengguna...
                         </td>
                       </tr>
                     ) : filteredUsers.length === 0 ? (
                       <tr>
-                        <td colSpan={5} className="px-6 py-10 text-center text-sm text-slate-500">
+                        <td colSpan={6} className="px-6 py-10 text-center text-sm text-slate-500">
                           Tidak ada pengguna yang sesuai dengan filter pencarian.
                         </td>
                       </tr>
@@ -1369,7 +1725,22 @@ export default function AdminDashboard() {
                         const studentNisn = studentRow?.nisn || studentNotes?.nisn || '';
 
                         return (
-                          <tr key={u.id} className="hover:bg-slate-50/80 transition-colors">
+                          <tr
+                            key={u.id}
+                            className={`transition-colors ${
+                              selectedUserIds.includes(u.id)
+                                ? 'bg-purple-50/70 hover:bg-purple-100/60'
+                                : 'hover:bg-slate-50/80'
+                            }`}
+                          >
+                            <td className="w-12 px-4 py-4 whitespace-nowrap text-center">
+                              <input
+                                type="checkbox"
+                                checked={selectedUserIds.includes(u.id)}
+                                onChange={() => handleToggleSelectUser(u.id)}
+                                className="w-4 h-4 rounded text-purple-600 focus:ring-purple-500 cursor-pointer"
+                              />
+                            </td>
                             <td className="px-5 py-4 whitespace-nowrap">
                               <div className="flex items-center gap-3">
                                 <div className="h-10 w-10 rounded-full bg-gradient-to-br from-blue-600 to-indigo-600 text-white flex items-center justify-center font-bold text-sm shrink-0 overflow-hidden">
@@ -2993,6 +3364,405 @@ export default function AdminDashboard() {
                 </button>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 4: UBAH DATA PENGGUNA SEKALIGUS (BULK / MASS EDIT) */}
+      {showBulkEditModal && (
+        <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 overflow-y-auto">
+          <div className="bg-white rounded-3xl max-w-2xl w-full p-6 sm:p-7 shadow-2xl border border-slate-100 my-8 max-h-[92vh] overflow-y-auto animate-in fade-in zoom-in-95 duration-200">
+            {/* Header */}
+            <div className="flex items-center justify-between border-b border-slate-100 pb-4 mb-5">
+              <div className="flex items-center gap-3">
+                <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-purple-600 to-indigo-600 text-white flex items-center justify-center shadow-md">
+                  <Edit3 size={22} />
+                </div>
+                <div>
+                  <h2 className="text-lg font-extrabold text-slate-900">
+                    Ubah Data Sekaligus (Mass Edit)
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Memperbarui data{' '}
+                    <span className="font-bold text-purple-700">{selectedUserIds.length} pengguna terpilih</span>{' '}
+                    secara bersamaan.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => !bulkApplying && setShowBulkEditModal(false)}
+                disabled={bulkApplying}
+                className="p-2 rounded-full hover:bg-slate-100 text-slate-500 cursor-pointer disabled:opacity-40"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {/* Target Breakdown Card */}
+            <div className="p-3.5 rounded-2xl bg-purple-50/70 border border-purple-200 mb-5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-bold text-purple-900">👥 Target Akun Terpilih:</span>
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="px-2.5 py-1 rounded-lg bg-blue-100 text-blue-800 font-bold">
+                  {selectedStudentsCount} Siswa
+                </span>
+                <span className="px-2.5 py-1 rounded-lg bg-teal-100 text-teal-800 font-bold">
+                  {selectedTeachersCount} Guru
+                </span>
+                {selectedUserIds.length - selectedStudentsCount - selectedTeachersCount > 0 && (
+                  <span className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-800 font-bold">
+                    {selectedUserIds.length - selectedStudentsCount - selectedTeachersCount} Lainnya
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleApplyBulkEdit();
+              }}
+              className="space-y-4"
+            >
+              <p className="text-xs text-slate-500 font-medium italic">
+                💡 Centang kolom yang ingin diubah. Kolom yang tidak dicentang tidak akan terpengaruh/tidak diubah.
+              </p>
+
+              {/* 1. UBAH KELAS / ROMBEL */}
+              <div
+                className={`p-4 rounded-2xl border transition-all ${
+                  bulkUpdateClass
+                    ? 'bg-blue-50/60 border-blue-300 ring-1 ring-blue-400/20'
+                    : 'bg-slate-50 border-slate-200'
+                }`}
+              >
+                <label className="flex items-center gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={bulkUpdateClass}
+                    onChange={(e) => setBulkUpdateClass(e.target.checked)}
+                    className="w-4 h-4 rounded text-blue-600 focus:ring-blue-500 cursor-pointer"
+                  />
+                  <div>
+                    <span className="text-xs sm:text-sm font-extrabold text-slate-900">
+                      Perbarui Kelas / Rombel
+                    </span>
+                    <p className="text-[11px] text-slate-500">
+                      Ubah rombel siswa ke kelas baru atau atur kelas yang diajar guru.
+                    </p>
+                  </div>
+                </label>
+
+                {bulkUpdateClass && (
+                  <div className="mt-3.5 pt-3 border-t border-blue-200/80 space-y-3">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                        Pilih Kelas Tujuan:
+                      </label>
+                      <select
+                        value={bulkTargetClass}
+                        onChange={(e) => setBulkTargetClass(e.target.value)}
+                        className="w-full border border-blue-300 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm bg-white font-bold text-slate-800 focus:ring-2 focus:ring-blue-500"
+                      >
+                        {allAvailableClasses.map((cls) => (
+                          <option key={cls} value={cls}>
+                            {cls}
+                          </option>
+                        ))}
+                        <option value="__CUSTOM__">+ Ketik Nama Kelas Baru...</option>
+                      </select>
+                    </div>
+
+                    {bulkTargetClass === '__CUSTOM__' && (
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">
+                          Nama Kelas Baru:
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={bulkCustomClass}
+                          onChange={(e) => setBulkCustomClass(e.target.value)}
+                          placeholder="Misal: XII Bisnis Digital 2 / Kelas X A"
+                          className="w-full border border-blue-300 rounded-xl px-3.5 py-2 text-xs sm:text-sm bg-white font-bold"
+                        />
+                      </div>
+                    )}
+
+                    {selectedTeachersCount > 0 && (
+                      <div className="p-3 bg-white/80 rounded-xl border border-blue-200 text-xs">
+                        <label className="block font-bold text-slate-800 mb-1.5">
+                          Tindakan untuk Guru Terpilih ({selectedTeachersCount}):
+                        </label>
+                        <div className="flex flex-col sm:flex-row gap-2">
+                          <label className="flex items-center gap-2 cursor-pointer font-medium text-slate-700">
+                            <input
+                              type="radio"
+                              name="teacherClassMode"
+                              value="replace"
+                              checked={bulkTeacherClassMode === 'replace'}
+                              onChange={() => setBulkTeacherClassMode('replace')}
+                              className="text-blue-600"
+                            />
+                            <span>Ganti kelas ajar menjadi hanya kelas ini</span>
+                          </label>
+                          <label className="flex items-center gap-2 cursor-pointer font-medium text-slate-700">
+                            <input
+                              type="radio"
+                              name="teacherClassMode"
+                              value="add"
+                              checked={bulkTeacherClassMode === 'add'}
+                              onChange={() => setBulkTeacherClassMode('add')}
+                              className="text-blue-600"
+                            />
+                            <span>Tambahkan kelas ini ke kelas yang sudah ada</span>
+                          </label>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* 2. UBAH JURUSAN / PEMINATAN */}
+              <div
+                className={`p-4 rounded-2xl border transition-all ${
+                  bulkUpdateJurusan
+                    ? 'bg-indigo-50/60 border-indigo-300 ring-1 ring-indigo-400/20'
+                    : 'bg-slate-50 border-slate-200'
+                }`}
+              >
+                <label className="flex items-center gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={bulkUpdateJurusan}
+                    onChange={(e) => setBulkUpdateJurusan(e.target.checked)}
+                    className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                  />
+                  <div>
+                    <span className="text-xs sm:text-sm font-extrabold text-slate-900">
+                      Perbarui Jurusan / Peminatan (Khusus Siswa)
+                    </span>
+                    <p className="text-[11px] text-slate-500">
+                      Ubah jurusan seluruh siswa yang dipilih (misal: Bisnis Digital, TKJ, TSM, Akuntansi).
+                    </p>
+                  </div>
+                </label>
+
+                {bulkUpdateJurusan && (
+                  <div className="mt-3.5 pt-3 border-t border-indigo-200/80 space-y-3">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                        Pilih Jurusan Tujuan:
+                      </label>
+                      <select
+                        value={bulkTargetJurusan}
+                        onChange={(e) => setBulkTargetJurusan(e.target.value)}
+                        className="w-full border border-indigo-300 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm bg-white font-bold text-slate-800 focus:ring-2 focus:ring-indigo-500"
+                      >
+                        {masterData.jurusan.map((j) => (
+                          <option key={j} value={j}>
+                            {j}
+                          </option>
+                        ))}
+                        <option value="__CUSTOM__">+ Ketik Jurusan Baru...</option>
+                      </select>
+                    </div>
+
+                    {bulkTargetJurusan === '__CUSTOM__' && (
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">
+                          Nama Jurusan Baru:
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={bulkCustomJurusan}
+                          onChange={(e) => setBulkCustomJurusan(e.target.value)}
+                          placeholder="Misal: Manajemen Logistik"
+                          className="w-full border border-indigo-300 rounded-xl px-3.5 py-2 text-xs sm:text-sm bg-white font-bold"
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* 3. UBAH JENJANG / UNIT SEKOLAH */}
+              <div
+                className={`p-4 rounded-2xl border transition-all ${
+                  bulkUpdateJenjang
+                    ? 'bg-teal-50/60 border-teal-300 ring-1 ring-teal-400/20'
+                    : 'bg-slate-50 border-slate-200'
+                }`}
+              >
+                <label className="flex items-center gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={bulkUpdateJenjang}
+                    onChange={(e) => setBulkUpdateJenjang(e.target.checked)}
+                    className="w-4 h-4 rounded text-teal-600 focus:ring-teal-500 cursor-pointer"
+                  />
+                  <div>
+                    <span className="text-xs sm:text-sm font-extrabold text-slate-900">
+                      Perbarui Jenjang / Unit Sekolah (Khusus Siswa)
+                    </span>
+                    <p className="text-[11px] text-slate-500">
+                      Ubah unit sekolah siswa (SMK Budi Utomo / SMP Budi Utomo / SD Budi Utomo).
+                    </p>
+                  </div>
+                </label>
+
+                {bulkUpdateJenjang && (
+                  <div className="mt-3.5 pt-3 border-t border-teal-200/80">
+                    <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                      Pilih Jenjang Sekolah Tujuan:
+                    </label>
+                    <select
+                      value={bulkTargetJenjang}
+                      onChange={(e) => setBulkTargetJenjang(e.target.value)}
+                      className="w-full border border-teal-300 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm bg-white font-bold text-slate-800 focus:ring-2 focus:ring-teal-500"
+                    >
+                      {masterData.jenjang.map((jen) => (
+                        <option key={jen} value={jen}>
+                          {jen}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+
+              {/* 4. UBAH STATUS AKUN */}
+              <div
+                className={`p-4 rounded-2xl border transition-all ${
+                  bulkUpdateStatus
+                    ? 'bg-amber-50/60 border-amber-300 ring-1 ring-amber-400/20'
+                    : 'bg-slate-50 border-slate-200'
+                }`}
+              >
+                <label className="flex items-center gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={bulkUpdateStatus}
+                    onChange={(e) => setBulkUpdateStatus(e.target.checked)}
+                    className="w-4 h-4 rounded text-amber-600 focus:ring-amber-500 cursor-pointer"
+                  />
+                  <div>
+                    <span className="text-xs sm:text-sm font-extrabold text-slate-900">
+                      Perbarui Status Akun (Aktif / Nonaktif)
+                    </span>
+                    <p className="text-[11px] text-slate-500">
+                      Ubah status akses akun untuk seluruh pengguna yang dipilih.
+                    </p>
+                  </div>
+                </label>
+
+                {bulkUpdateStatus && (
+                  <div className="mt-3.5 pt-3 border-t border-amber-200/80 flex items-center gap-4">
+                    <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-emerald-800 bg-white px-3 py-2 rounded-xl border border-emerald-300">
+                      <input
+                        type="radio"
+                        name="bulkStatus"
+                        value="active"
+                        checked={bulkTargetStatus === 'active'}
+                        onChange={() => setBulkTargetStatus('active')}
+                        className="text-emerald-600"
+                      />
+                      <span>Setel Aktif (Bisa Login)</span>
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-red-800 bg-white px-3 py-2 rounded-xl border border-red-300">
+                      <input
+                        type="radio"
+                        name="bulkStatus"
+                        value="inactive"
+                        checked={bulkTargetStatus === 'inactive'}
+                        onChange={() => setBulkTargetStatus('inactive')}
+                        className="text-red-600"
+                      />
+                      <span>Setel Nonaktif (Blokir Login)</span>
+                    </label>
+                  </div>
+                )}
+              </div>
+
+              {/* Daftar Pengguna yang Terdampak (Preview List) */}
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  Daftar Pengguna yang Akan Diperbarui ({selectedUsersList.length}):
+                </label>
+                <div className="max-h-36 overflow-y-auto p-2.5 bg-slate-50 rounded-xl border border-slate-200 flex flex-wrap gap-1.5">
+                  {selectedUsersList.map((u) => {
+                    const prof = Array.isArray(u.user_profiles) ? u.user_profiles[0] : u.user_profiles;
+                    const name = prof?.full_name || 'Tanpa Nama';
+                    const sRow = prof?.id ? studentsMap[prof.id] : null;
+                    const sNotes = parseStudentNotes(sRow);
+                    const currentCls = sNotes.kelas || '-';
+
+                    return (
+                      <span
+                        key={u.id}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-white border border-slate-200 text-slate-800 shadow-2xs"
+                      >
+                        <span className="font-bold">{name}</span>
+                        <span className="text-[10px] text-slate-500">
+                          ({u.role === 'siswa' ? `Siswa: ${currentCls}` : u.role.toUpperCase()})
+                        </span>
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Progress Bar (Visible while saving) */}
+              {bulkApplying && (
+                <div className="p-3.5 bg-purple-50 rounded-2xl border border-purple-200 space-y-2">
+                  <div className="flex justify-between text-xs font-bold text-purple-900">
+                    <span>Sedang memperbarui akun massal...</span>
+                    <span>
+                      {bulkProgress.done} / {bulkProgress.total}
+                    </span>
+                  </div>
+                  <div className="w-full bg-purple-200 rounded-full h-2.5 overflow-hidden">
+                    <div
+                      className="bg-purple-600 h-2.5 rounded-full transition-all duration-200"
+                      style={{
+                        width: `${Math.round((bulkProgress.done / (bulkProgress.total || 1)) * 100)}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Modal Action Buttons */}
+              <div className="mt-6 flex justify-end gap-2.5 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  disabled={bulkApplying}
+                  onClick={() => setShowBulkEditModal(false)}
+                  className="px-4 py-2.5 border border-slate-300 rounded-xl text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={bulkApplying || selectedUserIds.length === 0}
+                  className="px-5 py-2.5 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-bold disabled:opacity-50 cursor-pointer shadow-md flex items-center gap-2"
+                >
+                  {bulkApplying ? (
+                    <>
+                      <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                      <span>Memproses Perubahan...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Edit3 size={15} />
+                      <span>Terapkan ke {selectedUserIds.length} Pengguna</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
