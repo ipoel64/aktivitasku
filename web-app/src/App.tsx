@@ -1,6 +1,14 @@
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { useEffect, useState } from 'react';
-import { supabase } from './utils/supabase';
+import {
+  supabase,
+  APP_ORIGIN,
+  LANDING_ORIGIN,
+  isLandingHost,
+  isAppSubdomainHost,
+  getSharedUserRole,
+  setSharedUserRole,
+} from './utils/supabase';
 import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
 import AdminDashboard from './pages/AdminDashboard';
@@ -8,10 +16,18 @@ import PrincipalDashboard from './pages/PrincipalDashboard';
 import FoundationDashboard from './pages/FoundationDashboard';
 import KaihLoadingScreen from './components/KaihLoadingScreen';
 
+function ExternalRedirect({ to, message }: { to: string; message: string }) {
+  useEffect(() => {
+    window.location.replace(to);
+  }, [to]);
+
+  return <KaihLoadingScreen message={message} />;
+}
+
 function App() {
   const [session, setSession] = useState<any>(null);
   const [role, setRole] = useState<string | null>(() => {
-    return localStorage.getItem('BUDI_UTOMO_USER_ROLE') || null;
+    return getSharedUserRole() || null;
   });
   const [loading, setLoading] = useState(true);
 
@@ -22,17 +38,13 @@ function App() {
       try {
         const { data } = await supabase
           .from('users')
-          .select('role')
+          .select('role, is_active')
           .eq('id', userId)
           .single();
         if (isMounted) {
-          const userRole = data?.role || null;
+          const userRole = data?.is_active === false ? null : (data?.role || null);
           setRole(userRole);
-          if (userRole) {
-            localStorage.setItem('BUDI_UTOMO_USER_ROLE', userRole);
-          } else {
-            localStorage.removeItem('BUDI_UTOMO_USER_ROLE');
-          }
+          setSharedUserRole(userRole);
         }
       } catch (err) {
         console.error('Error fetching role:', err);
@@ -47,7 +59,7 @@ function App() {
         await fetchRole(currentSession.user.id);
       } else {
         setRole(null);
-        localStorage.removeItem('BUDI_UTOMO_USER_ROLE');
+        setSharedUserRole(null);
       }
       if (isMounted) {
         setLoading(false);
@@ -63,7 +75,7 @@ function App() {
       if (event === 'SIGNED_OUT' || !currentSession) {
         setSession(null);
         setRole(null);
-        localStorage.removeItem('BUDI_UTOMO_USER_ROLE');
+        setSharedUserRole(null);
         return;
       }
 
@@ -71,7 +83,7 @@ function App() {
 
       // Only re-fetch role if signed in or not yet set
       if (currentSession?.user) {
-        const cachedRole = localStorage.getItem('BUDI_UTOMO_USER_ROLE');
+        const cachedRole = getSharedUserRole();
         if (!cachedRole || event === 'SIGNED_IN') {
           await fetchRole(currentSession.user.id);
         }
@@ -96,53 +108,83 @@ function App() {
     return '/'; // Fallback if no role or unauthenticated
   };
 
+  const hasValidWebRole = Boolean(session && ['admin', 'guru', 'kepsek', 'yayasan'].includes(role || ''));
+  const homeRoute = getHomeRoute();
+  const onLandingDomain = isLandingHost();
+  const onAppSubdomain = isAppSubdomainHost();
+
+  // Root domain (budiutomo.id): serves Landing Page + Login.
+  // Once authenticated with a valid web role, seamlessly move user to aktivitasku.budiutomo.id
+  if (onLandingDomain) {
+    if (hasValidWebRole && homeRoute !== '/') {
+      return (
+        <ExternalRedirect
+          to={`${APP_ORIGIN}${homeRoute}`}
+          message="Membuka Portal AKTIVITASKU..."
+        />
+      );
+    }
+    return <Login />;
+  }
+
+  // App subdomain (aktivitasku.budiutomo.id): requires active session,
+  // otherwise returns user to budiutomo.id for login
+  if (onAppSubdomain && !hasValidWebRole) {
+    return (
+      <ExternalRedirect
+        to={`${LANDING_ORIGIN}/`}
+        message="Mengarahkan ke Halaman Masuk..."
+      />
+    );
+  }
+
   return (
     <Router>
       <Routes>
-        <Route 
-          path="/" 
-          element={!session ? <Login /> : <Navigate to={getHomeRoute()} replace />} 
+        <Route
+          path="/"
+          element={!hasValidWebRole ? <Login /> : <Navigate to={homeRoute} replace />}
         />
-        <Route 
-          path="/dashboard" 
+        <Route
+          path="/dashboard"
           element={
             session && ['guru', 'admin', 'kepsek', 'yayasan'].includes(role || '') ? (
               <Dashboard />
             ) : (
               <Navigate to="/" replace />
             )
-          } 
+          }
         />
-        <Route 
-          path="/admin" 
+        <Route
+          path="/admin"
           element={
             session && role === 'admin' ? (
               <AdminDashboard />
             ) : (
               <Navigate to="/" replace />
             )
-          } 
+          }
         />
         {/* Forward legacy routes to /dashboard for unified leadership experience */}
-        <Route 
-          path="/principal" 
+        <Route
+          path="/principal"
           element={
             session && ['kepsek', 'admin'].includes(role || '') ? (
               <Navigate to="/dashboard" replace />
             ) : (
               <PrincipalDashboard />
             )
-          } 
+          }
         />
-        <Route 
-          path="/foundation" 
+        <Route
+          path="/foundation"
           element={
             session && ['yayasan', 'admin'].includes(role || '') ? (
               <Navigate to="/dashboard" replace />
             ) : (
               <FoundationDashboard />
             )
-          } 
+          }
         />
         {/* Catch-all */}
         <Route path="*" element={<Navigate to="/" replace />} />
