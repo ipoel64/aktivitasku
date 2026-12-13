@@ -1813,7 +1813,7 @@ export default function InputActivityScreen() {
 
             <Text style={styles.celebrationTitle}>LUAR BIASA! 7 KAIH TUNTAS!</Text>
             <Text style={styles.celebrationSubtitle}>
-              Selamat! Kamu telah menyelesaikan seluruh 7 pilar Karakter Anak Indonesia Hebat hari ini dengan penuh disiplin dan tanggung jawab!
+              Selamat! Kamu telah menyelesaikan seluruh 7 pilar Karakter Pelajar Indonesia Hebat (7 KAIH) hari ini dengan penuh disiplin dan tanggung jawab!
             </Text>
 
             <View style={styles.celebrationStatsBox}>

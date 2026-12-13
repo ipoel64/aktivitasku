@@ -236,7 +236,7 @@ export default function LandingPageScreen() {
               <View style={styles.quoteCard}>
                 <Ionicons name="sparkles-outline" size={18} color="#2563eb" style={{ marginBottom: 6 }} />
                 <Text style={styles.quoteText}>
-                  "Mohon mengisi aktivitas 7 KAIH ini dengan jujur dan apa adanya sesuai kegiatan yang sebenarnya. Pengisian tidak mempengaruhi nilai akademik disekolah, melainkan berfungsi sebagai sarana kerja sama antara sekolah dan orang tua untuk membentuk karakter positif anak"
+                  "Mohon mengisi aktivitas 7 KAIH ini dengan jujur dan apa adanya sesuai kegiatan yang sebenarnya. Pengisian tidak mempengaruhi nilai akademik disekolah, melainkan berfungsi sebagai sarana kerja sama antara sekolah dan orang tua untuk membentuk karakter positif siswa"
                 </Text>
               </View>
             </View>

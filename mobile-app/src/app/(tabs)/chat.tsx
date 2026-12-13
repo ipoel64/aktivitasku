@@ -548,7 +548,7 @@ export default function LaporanWeeklyScreen() {
         <body>
           <div class="header-title">
             <div class="header-title-line1">LEMBAR KONTROL MINGGUAN ORANG TUA/WALI</div>
-            <div class="header-title-line2">7 KEBIASAAN ANAK INDONESIA HEBAT (KAIH)</div>
+            <div class="header-title-line2">7 KEBIASAAN PELAJAR INDONESIA HEBAT (7 KAIH)</div>
           </div>
 
           <table class="meta-table">
@@ -656,7 +656,7 @@ export default function LaporanWeeklyScreen() {
                 <!-- CATATAN KAKI DI BAWAH KOTAK ANALISIS BERGARIS PUTUS-PUTUS -->
                 <div class="footer-note-box">
                   <p class="footer-note-text">
-                    “Lembar kontrol ini dibuat apa adanya sesuai perkembangan anak dirumah. Hasilnya tidak mempengaruhi nilai akademik disekolah, melainkan berfungsi sebagai sarana kerja sama antara sekolah dan orang tua untuk membentuk karakter positif anak”
+                    “Lembar kontrol ini dibuat apa adanya sesuai perkembangan siswa di rumah. Hasilnya tidak mempengaruhi nilai akademik disekolah, melainkan berfungsi sebagai sarana kerja sama antara sekolah dan orang tua untuk membentuk karakter positif siswa”
                   </p>
                 </div>
               </td>
@@ -1077,7 +1077,7 @@ export default function LaporanWeeklyScreen() {
             numberOfLines={4}
             value={parentHopes}
             onChangeText={setParentHopes}
-            placeholder="Tulis pesan atau harapan Anda untuk perkembangan anak minggu ini..."
+            placeholder="Tulis pesan atau harapan Anda untuk perkembangan siswa minggu ini..."
             placeholderTextColor="#94a3b8"
           />
         </View>
@@ -1191,7 +1191,7 @@ export default function LaporanWeeklyScreen() {
                 <Ionicons name="print" size={26} color={colors.primary} />
               </View>
               <Text style={styles.confirmPrintHeaderTitle}>Konfirmasi Cetak Laporan</Text>
-              <Text style={styles.confirmPrintHeaderSubtitle}>7 Kebiasaan Anak Indonesia Hebat (KAIH)</Text>
+              <Text style={styles.confirmPrintHeaderSubtitle}>7 Kebiasaan Pelajar Indonesia Hebat (7 KAIH)</Text>
             </View>
 
             {/* Modal Body Info */}

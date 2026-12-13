@@ -623,7 +623,7 @@ export default function ProfileScreen() {
         
       } else if (editField.table === 'students') {
         if (editField.key === 'education_level') {
-          const dbEnum = finalValue.includes('SMP') ? 'SMP' : (finalValue.includes('SD') ? 'SD' : 'SMA');
+          const dbEnum = finalValue.includes('SMP') ? 'SMP' : 'SMA';
           
           let notesObj: any = {};
           try { if (studentData.notes) notesObj = JSON.parse(studentData.notes); } catch (e) {}

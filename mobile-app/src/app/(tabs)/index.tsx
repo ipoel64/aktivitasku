@@ -131,7 +131,7 @@ const KaihMarqueeTicker = React.memo(() => {
   }, [contentWidth]);
 
   const habits = [
-    { text: '7 Kebiasaan Anak Indonesia Hebat (KAIH)', isHeader: true, color: isDark ? '#fef08a' : '#1e3a8a' },
+    { text: '7 Kebiasaan Pelajar Indonesia Hebat (7 KAIH)', isHeader: true, color: isDark ? '#fef08a' : '#1e3a8a' },
     { text: 'Bangun Pagi', color: isDark ? '#38bdf8' : '#0284c7', icon: '☀️' },
     { text: 'Beribadah', color: isDark ? '#4ade80' : '#16a34a', icon: '🤲' },
     { text: 'Berolahraga', color: isDark ? '#f472b6' : '#db2777', icon: '🏃' },

@@ -326,7 +326,7 @@ export default function RekapKAIHScreen() {
           <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1 }}>
             <Image source={kaihLogoAsset} style={styles.headerLogo} resizeMode="contain" />
             <Text style={styles.headerTitle} numberOfLines={2}>
-              Rekap 7 Kebiasaan Anak Indonesia Hebat
+              Rekap 7 Kebiasaan Pelajar Indonesia Hebat
             </Text>
           </View>
         </View>

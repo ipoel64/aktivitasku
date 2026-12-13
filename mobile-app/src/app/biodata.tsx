@@ -58,7 +58,6 @@ export default function BiodataScreen() {
     } else {
       // Gunakan data sementara jika tabel kelas di database masih kosong
       const mockClasses = [
-        { id: '11111111-1111-1111-1111-111111111111', name: '6A', level: 'SD' },
         { id: '22222222-2222-2222-2222-222222222222', name: '7A', level: 'SMP' },
         { id: '33333333-3333-3333-3333-333333333333', name: '8B', level: 'SMP' },
         { id: '44444444-4444-4444-4444-444444444444', name: '10-MIPA', level: 'SMA' },
@@ -185,7 +184,7 @@ export default function BiodataScreen() {
           nisn: nisn,
           nis: nis,
           education_level: educationLevel,
-          class_id: ['11111111-1111-1111-1111-111111111111', '22222222-2222-2222-2222-222222222222', '33333333-3333-3333-3333-333333333333', '44444444-4444-4444-4444-444444444444', '55555555-5555-5555-5555-555555555555'].includes(classId) ? null : classId,
+          class_id: ['22222222-2222-2222-2222-222222222222', '33333333-3333-3333-3333-333333333333', '44444444-4444-4444-4444-444444444444', '55555555-5555-5555-5555-555555555555'].includes(classId) ? null : classId,
           aspiration: aspiration,
           talents: talents,
           hobbies: hobbies,
@@ -296,7 +295,6 @@ export default function BiodataScreen() {
             style={styles.picker}
             dropdownIconColor="#899391"
           >
-            <Picker.Item label="SD" value="SD" />
             <Picker.Item label="SMP" value="SMP" />
             <Picker.Item label="SMA" value="SMA" />
           </Picker>
