@@ -34,6 +34,8 @@ import {
   MapPin,
   Copy,
   Check,
+  RefreshCw,
+  SkipForward,
 } from 'lucide-react';
 import {
   loadMasterData,
@@ -81,6 +83,8 @@ export function parseStudentNotes(studentRow: any): Record<string, any> {
   }
 }
 
+type ImportConflictMode = 'overwrite' | 'fill_empty' | 'skip';
+
 interface BulkImportRow {
   full_name: string;
   email: string;
@@ -91,7 +95,9 @@ interface BulkImportRow {
   jenjang: string;
   extra: string;
   nik?: string;
-  status?: 'pending' | 'success' | 'error';
+  existingUserId?: string;
+  existingMatchedBy?: 'email' | 'nisn' | 'nik';
+  status?: 'pending' | 'success' | 'updated' | 'skipped' | 'error';
   message?: string;
 }
 
@@ -173,6 +179,7 @@ export default function AdminDashboard() {
   // Bulk Import Modal State
   const [showImportModal, setShowImportModal] = useState(false);
   const [importRows, setImportRows] = useState<BulkImportRow[]>([]);
+  const [importConflictMode, setImportConflictMode] = useState<ImportConflictMode>('overwrite');
   const [importing, setImporting] = useState(false);
   const [importProgress, setImportProgress] = useState({ done: 0, total: 0 });
 
@@ -896,6 +903,74 @@ export default function AdminDashboard() {
     );
   };
 
+  const cleanExcelCell = (val: any): string => {
+    const str = String(val ?? '').trim();
+    return str === '-' || str === '—' ? '' : str;
+  };
+
+  const normalizeImportRole = (raw: string): BulkImportRow['role'] => {
+    const r = raw.toLowerCase().trim();
+    if (r === 'admin' || r.includes('administrator')) return 'admin';
+    if (r === 'guru' || r.includes('guru') || r.includes('wali kelas')) return 'guru';
+    if (r === 'kepsek' || r.includes('kepala sekolah')) return 'kepsek';
+    if (r === 'yayasan') return 'yayasan';
+    return 'siswa';
+  };
+
+  const parseImportTeacherClasses = (rawKelas: string): string[] => {
+    const cleaned = rawKelas.trim();
+    if (!cleaned) return [];
+    if (/^semua[\s_]*kelas$/i.test(cleaned)) return ['SEMUA_KELAS'];
+    return cleaned
+      .split(/[;|,]/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .map((s) => (/^semua[\s_]*kelas$/i.test(s) ? 'SEMUA_KELAS' : s));
+  };
+
+  const isSmpClassName = (cls: string): boolean => {
+    return /kelas\s*(vii|viii|ix|7|8|9)/i.test(cls) || /^(vii|viii|ix|7|8|9)[a-z0-9\s-]*$/i.test(cls.trim());
+  };
+
+  const findExistingUserForImport = (params: {
+    email: string;
+    role: BulkImportRow['role'];
+    extra: string;
+    nik?: string;
+  }): { user: any; matchedBy: 'email' | 'nisn' | 'nik' } | null => {
+    const emailLower = params.email.trim().toLowerCase();
+    if (emailLower) {
+      const byEmail = users.find((u) => (u.email || '').trim().toLowerCase() === emailLower);
+      if (byEmail) return { user: byEmail, matchedBy: 'email' };
+    }
+
+    if (params.role === 'siswa') {
+      const cleanNisn = params.extra.replace(/\D/g, '');
+      if (cleanNisn.length >= 4) {
+        const byNisn = users.find((u) => {
+          const prof = Array.isArray(u.user_profiles) ? u.user_profiles[0] : u.user_profiles;
+          const sRow = prof?.id ? studentsMap[prof.id] : null;
+          const existingNisn = String(sRow?.nisn || '').replace(/\D/g, '');
+          return existingNisn && existingNisn === cleanNisn;
+        });
+        if (byNisn) return { user: byNisn, matchedBy: 'nisn' };
+      }
+    } else {
+      const cleanNik = (params.nik || '').replace(/\D/g, '');
+      if (cleanNik.length >= 6) {
+        const byNik = users.find((u) => {
+          const prof = Array.isArray(u.user_profiles) ? u.user_profiles[0] : u.user_profiles;
+          const tRow = prof?.id ? teachersMap[prof.id] : null;
+          const existingNik = String(tRow?.nik || '').replace(/\D/g, '');
+          return existingNik && existingNik === cleanNik;
+        });
+        if (byNik) return { user: byNik, matchedBy: 'nik' };
+      }
+    }
+
+    return null;
+  };
+
   const handleExcelFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -916,21 +991,24 @@ export default function AdminDashboard() {
 
         const parsedRows: BulkImportRow[] = [];
         for (const row of json) {
-          const full_name = String(row.NAMA_LENGKAP || row.nama_lengkap || row.Nama || row.nama || '').trim();
-          let email = String(row.EMAIL || row.email || row.Email || '').trim();
-          const nik = String(row.NIK_GURU || row.NIK || row.nik || row.nik_guru || '').trim();
-          const password = String(row.PASSWORD || row.password || row.Password || '').trim();
-          const roleRaw = String(row.ROLE || row.role || row.Role || 'siswa').toLowerCase().trim();
-          const kelas = String(row.KELAS || row.kelas || row.Kelas || '').trim();
-          const jurusan = String(row.JURUSAN || row.jurusan || row.Jurusan || '').trim();
-          const jenjang = String(row.JENJANG || row.jenjang || row.Jenjang || '').trim();
-          const extra = String(row.MAPEL_ATAU_NISN || row.mapel_atau_nisn || row.mapel || row.nisn || row.Extra || '').trim();
+          const full_name = cleanExcelCell(
+            row.NAMA_LENGKAP || row['Nama Lengkap'] || row.nama_lengkap || row.Nama || row.nama
+          );
+          let email = cleanExcelCell(row.EMAIL || row.Email || row.email);
+          const nik = cleanExcelCell(row.NIK_GURU || row['NIK (Guru)'] || row.NIK || row.nik || row.nik_guru);
+          const password = cleanExcelCell(row.PASSWORD || row.Password || row.password);
+          const roleRaw = cleanExcelCell(row.ROLE || row['Role Akses'] || row.role || row.Role || 'siswa');
+          const kelas = cleanExcelCell(row.KELAS || row['Kelas / Rombel'] || row.kelas || row.Kelas);
+          const jurusan = cleanExcelCell(row.JURUSAN || row.Jurusan || row.jurusan);
+          const jenjang = cleanExcelCell(row.JENJANG || row.Jenjang || row.jenjang);
+          const validRole = normalizeImportRole(roleRaw);
+          const extra = cleanExcelCell(
+            validRole === 'siswa'
+              ? row.MAPEL_ATAU_NISN || row.NISN || row.nisn || row.mapel_atau_nisn || row.Extra
+              : row.MAPEL_ATAU_NISN || row['Mata Pelajaran (Guru)'] || row.mapel_atau_nisn || row.mapel || row.Extra
+          );
 
-          if (!full_name || !password) continue;
-
-          const validRole: BulkImportRow['role'] = ['siswa', 'guru', 'kepsek', 'yayasan', 'admin'].includes(roleRaw)
-            ? (roleRaw as BulkImportRow['role'])
-            : 'siswa';
+          if (!full_name && !email) continue;
 
           // If email is empty, generate virtual email from NISN or NIK or Full Name
           if (!email) {
@@ -948,22 +1026,37 @@ export default function AdminDashboard() {
             }
           }
 
-          parsedRows.push({
-            full_name,
+          const existingMatch = findExistingUserForImport({
             email,
-            password,
             role: validRole,
-            kelas: kelas || (validRole === 'guru' ? 'SEMUA_KELAS' : 'XI Bisnis Digital'),
-            jurusan: jurusan || 'Bisnis Digital',
-            jenjang: jenjang || 'SMK Budi Utomo',
             extra,
             nik,
+          });
+
+          const existingProf = existingMatch
+            ? Array.isArray(existingMatch.user.user_profiles)
+              ? existingMatch.user.user_profiles[0]
+              : existingMatch.user.user_profiles
+            : null;
+
+          parsedRows.push({
+            full_name: full_name || existingProf?.full_name || email.split('@')[0],
+            email: existingMatch?.user?.email || email,
+            password,
+            role: validRole,
+            kelas,
+            jurusan,
+            jenjang,
+            extra,
+            nik,
+            existingUserId: existingMatch?.user?.id,
+            existingMatchedBy: existingMatch?.matchedBy,
             status: 'pending',
           });
         }
 
         if (parsedRows.length === 0) {
-          alert('Tidak ditemukan baris data valid (pastikan kolom NAMA_LENGKAP dan PASSWORD terisi).');
+          alert('Tidak ditemukan baris data valid (pastikan minimal kolom NAMA_LENGKAP atau EMAIL terisi).');
           return;
         }
 
@@ -973,6 +1066,220 @@ export default function AdminDashboard() {
       }
     };
     reader.readAsArrayBuffer(file);
+    e.target.value = '';
+  };
+
+  const updateExistingAccountFromImport = async (
+    existingUser: any,
+    row: BulkImportRow,
+    mode: 'overwrite' | 'fill_empty'
+  ): Promise<{ updated: boolean; message: string }> => {
+    const userId = existingUser.id;
+    let changed = false;
+
+    const isPlaceholder = (val?: string | null) => {
+      const s = String(val || '').trim().toLowerCase();
+      return !s || s === '-' || s === 'belum pilih kelas' || s === 'tanpa nama' || s === 'smk/smp budi utomo';
+    };
+
+    // 1. Update public.users
+    const targetRole = mode === 'overwrite' ? row.role : existingUser.role || row.role;
+    if (mode === 'overwrite' && (existingUser.role !== targetRole || existingUser.is_active === false)) {
+      const { error: uErr } = await supabase
+        .from('users')
+        .update({ role: targetRole, is_active: true })
+        .eq('id', userId);
+      if (uErr) throw uErr;
+      changed = true;
+    }
+
+    // 2. Ensure / update user_profiles
+    const { data: existingProfile } = await supabase
+      .from('user_profiles')
+      .select('id, full_name')
+      .eq('user_id', userId)
+      .maybeSingle();
+
+    let profileId = existingProfile?.id;
+    if (!profileId) {
+      const { data: newProf, error: pInsErr } = await supabase
+        .from('user_profiles')
+        .insert({ user_id: userId, full_name: row.full_name.trim() })
+        .select('id')
+        .single();
+      if (pInsErr) throw pInsErr;
+      profileId = newProf.id;
+      changed = true;
+    } else if (row.full_name.trim()) {
+      const shouldUpdateName =
+        mode === 'overwrite'
+          ? existingProfile?.full_name !== row.full_name.trim()
+          : isPlaceholder(existingProfile?.full_name);
+      if (shouldUpdateName) {
+        const { error: pUpdErr } = await supabase
+          .from('user_profiles')
+          .update({ full_name: row.full_name.trim() })
+          .eq('id', profileId);
+        if (pUpdErr) throw pUpdErr;
+        changed = true;
+      }
+    }
+
+    // 3. Role-specific table update
+    if (targetRole === 'siswa' && profileId) {
+      const { data: sRow } = await supabase
+        .from('students')
+        .select('*')
+        .eq('profile_id', profileId)
+        .maybeSingle();
+
+      const existingNotes = parseStudentNotes(sRow);
+      const curKelas = existingNotes.kelas || '';
+      const curJurusan = existingNotes.jurusan || '';
+      const curJenjang = existingNotes.jenjang || '';
+      const curNisn = sRow?.nisn || '';
+
+      const inferredSmp = isSmpClassName(row.kelas || curKelas);
+      const nextKelas =
+        mode === 'overwrite'
+          ? row.kelas || curKelas || (inferredSmp ? 'Kelas VII' : 'XI Bisnis Digital')
+          : isPlaceholder(curKelas) && row.kelas
+          ? row.kelas
+          : curKelas;
+      const nextJenjang =
+        mode === 'overwrite'
+          ? row.jenjang || curJenjang || (inferredSmp ? 'SMP Budi Utomo' : 'SMK Budi Utomo')
+          : isPlaceholder(curJenjang) && row.jenjang
+          ? row.jenjang
+          : curJenjang;
+      const nextJurusan =
+        mode === 'overwrite'
+          ? row.jurusan || curJurusan || (inferredSmp ? 'Umum (SMP)' : 'Bisnis Digital')
+          : isPlaceholder(curJurusan) && row.jurusan
+          ? row.jurusan
+          : curJurusan;
+      const nextNisn =
+        mode === 'overwrite'
+          ? row.extra || curNisn || null
+          : isPlaceholder(curNisn) && row.extra
+          ? row.extra
+          : curNisn || null;
+
+      const eduLevel =
+        nextJenjang.toUpperCase().includes('SMP') || isSmpClassName(nextKelas) ? 'SMP' : 'SMA';
+
+      const studentChanged =
+        !sRow?.id ||
+        nextKelas !== curKelas ||
+        nextJurusan !== curJurusan ||
+        nextJenjang !== curJenjang ||
+        (nextNisn || '') !== (curNisn || '') ||
+        sRow?.education_level !== eduLevel;
+
+      if (studentChanged) {
+        const updatedNotes = {
+          ...existingNotes,
+          jenjang: nextJenjang,
+          kelas: nextKelas,
+          jurusan: nextJurusan,
+        };
+        if (sRow?.id) {
+          const { error: sUpdErr } = await supabase
+            .from('students')
+            .update({
+              nisn: nextNisn,
+              education_level: eduLevel,
+              notes: JSON.stringify(updatedNotes),
+            })
+            .eq('id', sRow.id);
+          if (sUpdErr) throw sUpdErr;
+        } else {
+          const { error: sInsErr } = await supabase.from('students').insert({
+            profile_id: profileId,
+            nisn: nextNisn,
+            education_level: eduLevel,
+            notes: JSON.stringify(updatedNotes),
+          });
+          if (sInsErr) throw sInsErr;
+        }
+        changed = true;
+      }
+    } else if (targetRole === 'guru' && profileId) {
+      const { data: tRow } = await supabase
+        .from('teachers')
+        .select('*')
+        .eq('profile_id', profileId)
+        .maybeSingle();
+
+      const existingClasses = parseTeacherClasses(tRow);
+      const parsedExcelClasses = parseImportTeacherClasses(row.kelas);
+      const curNik = tRow?.nik || '';
+      const curSubjects = tRow?.subjects || '';
+
+      const nextClasses =
+        mode === 'overwrite'
+          ? parsedExcelClasses.length > 0
+            ? parsedExcelClasses
+            : existingClasses.length > 0
+            ? existingClasses
+            : ['SEMUA_KELAS']
+          : existingClasses.length === 0 && parsedExcelClasses.length > 0
+          ? parsedExcelClasses
+          : existingClasses;
+
+      const nextNik =
+        mode === 'overwrite'
+          ? row.nik || curNik || null
+          : isPlaceholder(curNik) && row.nik
+          ? row.nik
+          : curNik || null;
+
+      const nextSubjects =
+        mode === 'overwrite'
+          ? row.extra || curSubjects || null
+          : isPlaceholder(curSubjects) && row.extra
+          ? row.extra
+          : curSubjects || null;
+
+      const teacherChanged =
+        !tRow?.id ||
+        JSON.stringify(nextClasses) !== JSON.stringify(existingClasses) ||
+        (nextNik || '') !== (curNik || '') ||
+        (nextSubjects || '') !== (curSubjects || '');
+
+      if (teacherChanged) {
+        const payload = {
+          profile_id: profileId,
+          nik: nextNik,
+          subjects: nextSubjects,
+          position: tRow?.position || 'Guru / Wali Kelas',
+          certifications: JSON.stringify({
+            assigned_classes: nextClasses,
+            updated_at: new Date().toISOString(),
+          }),
+        };
+        if (tRow?.id) {
+          const { error: tUpdErr } = await supabase.from('teachers').update(payload).eq('id', tRow.id);
+          if (tUpdErr) throw tUpdErr;
+        } else {
+          const { error: tInsErr } = await supabase.from('teachers').insert(payload);
+          if (tInsErr) throw tInsErr;
+        }
+        changed = true;
+      }
+    }
+
+    if (!changed) {
+      return {
+        updated: false,
+        message: mode === 'fill_empty' ? 'Sudah lengkap (tidak berubah)' : 'Data sudah sama',
+      };
+    }
+
+    return {
+      updated: true,
+      message: mode === 'overwrite' ? 'Data ditimpa & diperbarui' : 'Kolom kosong dilengkapi',
+    };
   };
 
   const handleRunBulkImport = async () => {
@@ -980,49 +1287,166 @@ export default function AdminDashboard() {
     setImporting(true);
     setImportProgress({ done: 0, total: importRows.length });
 
-    const updated = [...importRows];
+    let createdCount = 0;
+    let updatedCount = 0;
+    let skippedCount = 0;
+    let errorCount = 0;
+
+    // Reset previous non-created statuses so admin can re-run cleanly after switching mode
+    const updated: BulkImportRow[] = importRows.map((r) => ({
+      ...r,
+      status: r.status === 'success' ? 'success' : 'pending',
+      message: r.status === 'success' ? r.message : undefined,
+    }));
+    setImportRows([...updated]);
+
     for (let i = 0; i < updated.length; i++) {
       const row = updated[i];
       if (row.status === 'success') {
-        setImportProgress((p) => ({ ...p, done: i + 1 }));
+        createdCount++;
+        setImportProgress({ done: i + 1, total: updated.length });
         continue;
       }
 
       try {
-        const teacherClasses =
-          row.role === 'guru'
-            ? row.kelas
-                .split(/[;|]/)
-                .map((s) => s.trim())
-                .filter(Boolean)
-            : [];
-
-        await provisionSingleAccount({
+        // 1. Check if account already exists in public.users
+        const localMatch = findExistingUserForImport({
           email: row.email,
-          password: row.password,
-          fullName: row.full_name,
           role: row.role,
-          teacherClasses: teacherClasses.length > 0 ? teacherClasses : ['SEMUA_KELAS'],
-          teacherSubjects: row.extra,
-          teacherPosition: 'Guru / Wali Kelas',
-          teacherNik: row.nik,
-          studentJenjang: row.jenjang,
-          studentKelas: row.kelas,
-          studentJurusan: row.jurusan,
-          studentNisn: row.extra,
+          extra: row.extra,
+          nik: row.nik,
         });
 
-        updated[i] = { ...row, status: 'success', message: 'Berhasil dibuat' };
+        let existingUser = localMatch?.user || null;
+        if (!existingUser && row.email) {
+          const { data: dbUser } = await supabase
+            .from('users')
+            .select('*, user_profiles(*)')
+            .ilike('email', row.email.trim())
+            .maybeSingle();
+          if (dbUser) existingUser = dbUser;
+        }
+
+        if (existingUser) {
+          if (importConflictMode === 'skip') {
+            updated[i] = {
+              ...row,
+              existingUserId: existingUser.id,
+              status: 'skipped',
+              message: 'Dilewati (sudah terdaftar)',
+            };
+            skippedCount++;
+          } else {
+            const res = await updateExistingAccountFromImport(existingUser, row, importConflictMode);
+            if (res.updated) {
+              updated[i] = {
+                ...row,
+                existingUserId: existingUser.id,
+                status: 'updated',
+                message: res.message,
+              };
+              updatedCount++;
+            } else {
+              updated[i] = {
+                ...row,
+                existingUserId: existingUser.id,
+                status: 'skipped',
+                message: res.message,
+              };
+              skippedCount++;
+            }
+          }
+        } else {
+          // 2. Account is brand new -> validate password & provision
+          if (!row.password || row.password.length < 6) {
+            throw new Error('Password wajib min. 6 karakter untuk akun baru');
+          }
+
+          const teacherClasses = row.role === 'guru' ? parseImportTeacherClasses(row.kelas) : [];
+          const inferredSmp = isSmpClassName(row.kelas);
+
+          try {
+            await provisionSingleAccount({
+              email: row.email,
+              password: row.password,
+              fullName: row.full_name,
+              role: row.role,
+              teacherClasses: teacherClasses.length > 0 ? teacherClasses : ['SEMUA_KELAS'],
+              teacherSubjects: row.extra,
+              teacherPosition: 'Guru / Wali Kelas',
+              teacherNik: row.nik,
+              studentJenjang: row.jenjang || (inferredSmp ? 'SMP Budi Utomo' : 'SMK Budi Utomo'),
+              studentKelas: row.kelas || (inferredSmp ? 'Kelas VII' : 'XI Bisnis Digital'),
+              studentJurusan: row.jurusan || (inferredSmp ? 'Umum (SMP)' : 'Bisnis Digital'),
+              studentNisn: row.extra,
+            });
+
+            updated[i] = { ...row, status: 'success', message: 'Akun baru berhasil dibuat' };
+            createdCount++;
+          } catch (provisionErr: any) {
+            const errMsg = String(provisionErr?.message || '');
+            const isAlreadyRegistered = /already\s+(been\s+)?registered|user_already_exists/i.test(errMsg);
+
+            if (!isAlreadyRegistered) throw provisionErr;
+
+            // Orphan auth user (exists in auth.users, missing in public.users)
+            if (importConflictMode === 'skip') {
+              updated[i] = { ...row, status: 'skipped', message: 'Dilewati (sudah ada di Auth)' };
+              skippedCount++;
+            } else {
+              const tempSupabase = createClient(supabaseUrl, supabaseAnonKey, {
+                auth: { persistSession: false, autoRefreshToken: false },
+              });
+              const { data: signInData, error: signInErr } = await tempSupabase.auth.signInWithPassword({
+                email: row.email.trim(),
+                password: row.password,
+              });
+
+              if (signInErr || !signInData.user) {
+                throw new Error('Email sudah ada di Auth (password Excel tidak cocok untuk pemulihan)');
+              }
+
+              const recoveredId = signInData.user.id;
+              const { error: uUpsertErr } = await supabase.from('users').upsert({
+                id: recoveredId,
+                email: row.email.trim(),
+                role: row.role,
+                is_active: true,
+              });
+              if (uUpsertErr) throw uUpsertErr;
+
+              await updateExistingAccountFromImport(
+                { id: recoveredId, email: row.email.trim(), role: row.role, is_active: true },
+                row,
+                importConflictMode
+              );
+
+              updated[i] = {
+                ...row,
+                existingUserId: recoveredId,
+                status: 'updated',
+                message: 'Akun dipulihkan & diperbarui',
+              };
+              updatedCount++;
+            }
+          }
+        }
       } catch (err: any) {
-        updated[i] = { ...row, status: 'error', message: err.message || 'Gagal' };
+        updated[i] = { ...row, status: 'error', message: err.message || 'Gagal diproses' };
+        errorCount++;
       }
+
       setImportRows([...updated]);
       setImportProgress({ done: i + 1, total: updated.length });
     }
 
     setImporting(false);
     await fetchAllData();
-    showToast('Proses impor massal akun selesai!');
+    showToast(
+      `Impor selesai! Baru: ${createdCount}, Diperbarui: ${updatedCount}, Dilewati: ${skippedCount}${
+        errorCount > 0 ? `, Gagal: ${errorCount}` : ''
+      }`
+    );
   };
 
   const toggleClassInList = (cls: string, list: string[], setList: (v: string[]) => void) => {
@@ -3230,7 +3654,7 @@ export default function AdminDashboard() {
       {/* MODAL 3: IMPOR MASSAL EXCEL (.XLSX) (Requirement 1) */}
       {showImportModal && (
         <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 overflow-y-auto">
-          <div className="bg-white rounded-3xl max-w-3xl w-full p-6 sm:p-7 shadow-2xl border border-slate-100 my-8 max-h-[92vh] overflow-y-auto">
+          <div className="bg-white rounded-3xl max-w-4xl w-full p-6 sm:p-7 shadow-2xl border border-slate-100 my-8 max-h-[92vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-slate-100 pb-4 mb-5">
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-2xl bg-emerald-600 text-white flex items-center justify-center">
@@ -3238,17 +3662,18 @@ export default function AdminDashboard() {
                 </div>
                 <div>
                   <h2 className="text-lg font-extrabold text-slate-900">
-                    Impor Massal Akun Pengguna (Microsoft Excel .xlsx)
+                    Impor & Perbarui Massal Akun (Microsoft Excel .xlsx)
                   </h2>
                   <p className="text-xs text-slate-500">
-                    Impor puluhan hingga ratusan akun Guru, Siswa, Kepala Sekolah, & Yayasan sekaligus dengan file Excel
+                    Mendukung file Template Impor maupun file hasil Unduh Data Excel untuk membuat akun baru atau menimpa/memperbarui data sekaligus
                   </p>
                 </div>
               </div>
               <button
                 type="button"
-                onClick={() => setShowImportModal(false)}
-                className="p-2 rounded-full hover:bg-slate-100 text-slate-500 cursor-pointer"
+                onClick={() => !importing && setShowImportModal(false)}
+                disabled={importing}
+                className="p-2 rounded-full hover:bg-slate-100 text-slate-500 cursor-pointer disabled:opacity-50"
               >
                 <X size={18} />
               </button>
@@ -3257,10 +3682,10 @@ export default function AdminDashboard() {
             <div className="space-y-4">
               <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
                 <div className="text-xs text-slate-600 space-y-1">
-                  <p className="font-bold text-slate-800">Langkah 1: Unduh Template Resmi Excel (.xlsx)</p>
+                  <p className="font-bold text-slate-800">Langkah 1: Siapkan File Excel (.xlsx)</p>
                   <p>
-                    Template Excel sudah dilengkapi contoh data dan lembar kedua <code className="bg-slate-200 px-1 rounded font-bold">PANDUAN_KOLOM</code>.
-                    Untuk Guru mengajar multi-kelas, gunakan tanda titik koma <code className="bg-slate-200 px-1 rounded">;</code> (contoh: <code className="bg-slate-200 px-1 rounded">XI Bisnis Digital;XI TKJ</code>).
+                    Gunakan Template Resmi Excel atau langsung unggah ulang file hasil <strong>Unduh Data (Excel .xlsx)</strong> yang sudah diedit.
+                    Untuk Guru multi-kelas, pisahkan dengan <code className="bg-slate-200 px-1 rounded">;</code> (contoh: <code className="bg-slate-200 px-1 rounded">XI Bisnis Digital;XI TKJ</code>).
                   </p>
                 </div>
                 <button
@@ -3280,77 +3705,224 @@ export default function AdminDashboard() {
                     Klik untuk Memilih File Excel (.xlsx / .xls) dari Komputer Anda
                   </span>
                   <span className="text-xs text-slate-500 mt-0.5 block">
-                    Mendukung berkas Microsoft Excel (.xlsx, .xls) serta CSV
+                    Mendukung berkas Microsoft Excel (.xlsx, .xls) serta CSV — otomatis mendeteksi akun baru & akun yang sudah terdaftar
                   </span>
                   <input
                     type="file"
                     accept=".xlsx, .xls, .csv, application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, application/vnd.ms-excel"
                     onChange={handleExcelFileUpload}
+                    disabled={importing}
                     className="hidden"
                   />
                 </label>
               </div>
 
-              {importRows.length > 0 && (
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <h4 className="text-xs font-extrabold text-slate-800 uppercase">
-                      Pratinjau Data Siap Impor ({importRows.length} Baris Terbaca dari Excel)
-                    </h4>
-                    {importing && (
-                      <span className="text-xs font-bold text-emerald-600">
-                        Memproses {importProgress.done} / {importProgress.total}...
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="max-h-60 overflow-y-auto border border-slate-200 rounded-xl">
-                    <table className="min-w-full divide-y divide-slate-200 text-xs">
-                      <thead className="bg-slate-50">
-                        <tr>
-                          <th className="px-3 py-2 text-left font-bold text-slate-600">Nama</th>
-                          <th className="px-3 py-2 text-left font-bold text-slate-600">Email</th>
-                          <th className="px-3 py-2 text-left font-bold text-slate-600">Role</th>
-                          <th className="px-3 py-2 text-left font-bold text-slate-600">Kelas</th>
-                          <th className="px-3 py-2 text-left font-bold text-slate-600">Status</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {importRows.map((r, i) => (
-                          <tr key={i}>
-                            <td className="px-3 py-2 font-semibold text-slate-800">{r.full_name}</td>
-                            <td className="px-3 py-2 text-slate-600">{r.email}</td>
-                            <td className="px-3 py-2 uppercase font-bold text-slate-700">{r.role}</td>
-                            <td className="px-3 py-2 text-slate-600">{r.kelas}</td>
-                            <td className="px-3 py-2">
-                              {r.status === 'pending' && (
-                                <span className="text-slate-400 font-semibold">Siap Impor</span>
-                              )}
-                              {r.status === 'success' && (
-                                <span className="text-emerald-600 font-bold">✓ Berhasil</span>
-                              )}
-                              {r.status === 'error' && (
-                                <span className="text-red-600 font-bold" title={r.message}>
-                                  ✕ {r.message}
-                                </span>
-                              )}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+              {/* Opsi Penanganan Data Jika Akun Sudah Terdaftar */}
+              <div className="p-4 rounded-2xl bg-blue-50/70 border border-blue-200/80 space-y-2.5">
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <p className="text-xs font-extrabold text-blue-950">
+                    Opsi Jika Akun Sudah Terdaftar di Sistem (Email / NISN / NIK Sama):
+                  </p>
+                  <span className="text-[11px] font-semibold text-blue-700">
+                    Password login lama akun yang sudah terdaftar tetap aman
+                  </span>
                 </div>
-              )}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <button
+                    type="button"
+                    disabled={importing}
+                    onClick={() => setImportConflictMode('overwrite')}
+                    className={`text-left p-3 rounded-xl border-2 transition-all cursor-pointer disabled:opacity-60 ${
+                      importConflictMode === 'overwrite'
+                        ? 'bg-white border-blue-600 shadow-sm ring-2 ring-blue-500/15'
+                        : 'bg-white/70 border-slate-200 hover:border-blue-300'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1 mb-1">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-slate-900">
+                        <RefreshCw size={13} className="text-blue-600" />
+                        Timpa & Perbarui
+                      </span>
+                      <span className="text-[9px] font-extrabold uppercase px-1.5 py-0.5 rounded bg-blue-100 text-blue-700">
+                        Disarankan
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-600 leading-snug">
+                      Menimpa Nama, Role, Kelas, Jurusan, Jenjang, NISN/Mapel & NIK sesuai Excel (kolom kosong di Excel tidak menghapus data lama). Akun baru tetap dibuat.
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={importing}
+                    onClick={() => setImportConflictMode('fill_empty')}
+                    className={`text-left p-3 rounded-xl border-2 transition-all cursor-pointer disabled:opacity-60 ${
+                      importConflictMode === 'fill_empty'
+                        ? 'bg-white border-emerald-600 shadow-sm ring-2 ring-emerald-500/15'
+                        : 'bg-white/70 border-slate-200 hover:border-emerald-300'
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 mb-1">
+                      <CheckCircle2 size={13} className="text-emerald-600" />
+                      <span className="text-xs font-extrabold text-slate-900">Lengkapi Kosong Saja</span>
+                    </div>
+                    <p className="text-[11px] text-slate-600 leading-snug">
+                      Hanya mengisi kolom yang masih kosong di database tanpa mengubah data lama yang sudah terisi. Akun baru tetap dibuat.
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={importing}
+                    onClick={() => setImportConflictMode('skip')}
+                    className={`text-left p-3 rounded-xl border-2 transition-all cursor-pointer disabled:opacity-60 ${
+                      importConflictMode === 'skip'
+                        ? 'bg-white border-amber-500 shadow-sm ring-2 ring-amber-500/15'
+                        : 'bg-white/70 border-slate-200 hover:border-amber-300'
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 mb-1">
+                      <SkipForward size={13} className="text-amber-600" />
+                      <span className="text-xs font-extrabold text-slate-900">Lewati yang Sudah Ada</span>
+                    </div>
+                    <p className="text-[11px] text-slate-600 leading-snug">
+                      Hanya membuat akun baru yang belum terdaftar. Akun yang sudah ada dilewati otomatis tanpa error merah.
+                    </p>
+                  </button>
+                </div>
+              </div>
+
+              {importRows.length > 0 && (() => {
+                const newCount = importRows.filter((r) => !r.existingUserId).length;
+                const existingCount = importRows.filter((r) => Boolean(r.existingUserId)).length;
+                const doneCreated = importRows.filter((r) => r.status === 'success').length;
+                const doneUpdated = importRows.filter((r) => r.status === 'updated').length;
+                const doneSkipped = importRows.filter((r) => r.status === 'skipped').length;
+                const doneError = importRows.filter((r) => r.status === 'error').length;
+                const hasProcessed = doneCreated + doneUpdated + doneSkipped + doneError > 0;
+
+                return (
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="text-xs font-extrabold text-slate-800 uppercase">
+                        Pratinjau Data ({importRows.length} Baris Terbaca dari Excel)
+                      </h4>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+                        <span className="px-2 py-0.5 rounded-full bg-blue-100 text-blue-800">
+                          Akun Baru: {newCount}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">
+                          Sudah Terdaftar: {existingCount}
+                        </span>
+                        {hasProcessed && (
+                          <>
+                            <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                              ✓ Baru: {doneCreated}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800">
+                              ↻ Diperbarui: {doneUpdated}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full bg-slate-200 text-slate-700">
+                              ↷ Dilewati: {doneSkipped}
+                            </span>
+                            {doneError > 0 && (
+                              <span className="px-2 py-0.5 rounded-full bg-red-100 text-red-700">
+                                ✕ Gagal: {doneError}
+                              </span>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    {importing && (
+                      <div className="space-y-1">
+                        <div className="flex justify-between text-xs font-bold text-emerald-700">
+                          <span>Memproses data Excel...</span>
+                          <span>
+                            {importProgress.done} / {importProgress.total} (
+                            {Math.round((importProgress.done / (importProgress.total || 1)) * 100)}%)
+                          </span>
+                        </div>
+                        <div className="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-emerald-600 transition-all duration-200"
+                            style={{
+                              width: `${Math.round((importProgress.done / (importProgress.total || 1)) * 100)}%`,
+                            }}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="max-h-64 overflow-y-auto border border-slate-200 rounded-xl">
+                      <table className="min-w-full divide-y divide-slate-200 text-xs">
+                        <thead className="bg-slate-50 sticky top-0 z-10">
+                          <tr>
+                            <th className="px-3 py-2 text-left font-bold text-slate-600">Nama</th>
+                            <th className="px-3 py-2 text-left font-bold text-slate-600">Email</th>
+                            <th className="px-3 py-2 text-left font-bold text-slate-600">Role</th>
+                            <th className="px-3 py-2 text-left font-bold text-slate-600">Kelas</th>
+                            <th className="px-3 py-2 text-left font-bold text-slate-600">Status</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {importRows.map((r, i) => (
+                            <tr key={i} className={r.existingUserId ? 'bg-amber-50/30' : ''}>
+                              <td className="px-3 py-2 font-semibold text-slate-800">{r.full_name}</td>
+                              <td className="px-3 py-2 text-slate-600">{r.email}</td>
+                              <td className="px-3 py-2 uppercase font-bold text-slate-700">{r.role}</td>
+                              <td className="px-3 py-2 text-slate-600">{r.kelas || '-'}</td>
+                              <td className="px-3 py-2">
+                                {r.status === 'pending' && (
+                                  r.existingUserId ? (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold text-[11px]">
+                                      Sudah Ada &rarr;{' '}
+                                      {importConflictMode === 'overwrite'
+                                        ? 'Akan Ditimpa'
+                                        : importConflictMode === 'fill_empty'
+                                        ? 'Akan Dilengkapi'
+                                        : 'Akan Dilewati'}
+                                    </span>
+                                  ) : (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-100 text-blue-700 font-bold text-[11px]">
+                                      Akun Baru
+                                    </span>
+                                  )
+                                )}
+                                {r.status === 'success' && (
+                                  <span className="text-emerald-600 font-bold">✓ {r.message || 'Berhasil'}</span>
+                                )}
+                                {r.status === 'updated' && (
+                                  <span className="text-indigo-600 font-bold">↻ {r.message || 'Diperbarui'}</span>
+                                )}
+                                {r.status === 'skipped' && (
+                                  <span className="text-slate-500 font-bold">↷ {r.message || 'Dilewati'}</span>
+                                )}
+                                {r.status === 'error' && (
+                                  <span className="text-red-600 font-bold" title={r.message}>
+                                    ✕ {r.message}
+                                  </span>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                );
+              })()}
 
               <div className="flex justify-end gap-2.5 pt-3 border-t border-slate-100">
                 <button
                   type="button"
+                  disabled={importing}
                   onClick={() => {
                     setShowImportModal(false);
                     setImportRows([]);
                   }}
-                  className="px-4 py-2.5 border border-slate-300 rounded-xl text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  className="px-4 py-2.5 border border-slate-300 rounded-xl text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
                 >
                   Tutup
                 </button>
@@ -3360,7 +3932,13 @@ export default function AdminDashboard() {
                   onClick={handleRunBulkImport}
                   className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold disabled:opacity-50 cursor-pointer shadow-sm"
                 >
-                  {importing ? 'Sedang Mengimpor...' : `Proses Impor (${importRows.length} Akun)`}
+                  {importing
+                    ? `Memproses (${importProgress.done}/${importProgress.total})...`
+                    : importConflictMode === 'overwrite'
+                    ? `Proses Impor & Timpa (${importRows.length} Data)`
+                    : importConflictMode === 'fill_empty'
+                    ? `Proses Impor & Lengkapi (${importRows.length} Data)`
+                    : `Proses Akun Baru Saja (${importRows.length} Data)`}
                 </button>
               </div>
             </div>
