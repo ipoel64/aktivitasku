@@ -1,5 +1,4 @@
 import React, { useEffect, useState, useMemo } from 'react';
-import { createClient } from '@supabase/supabase-js';
 import { useNavigate } from 'react-router-dom';
 import * as XLSX from 'xlsx';
 import { supabase } from '../utils/supabase';
@@ -180,6 +179,7 @@ export default function AdminDashboard() {
   const [showImportModal, setShowImportModal] = useState(false);
   const [importRows, setImportRows] = useState<BulkImportRow[]>([]);
   const [importConflictMode, setImportConflictMode] = useState<ImportConflictMode>('overwrite');
+  const [importOverwritePassword, setImportOverwritePassword] = useState(false);
   const [importing, setImporting] = useState(false);
   const [importProgress, setImportProgress] = useState({ done: 0, total: 0 });
 
@@ -430,6 +430,65 @@ export default function AdminDashboard() {
     }
   };
 
+  // ================= SERVER-SIDE ADMIN PROVISIONING (BEBAS RATE LIMIT) =================
+  const callAdminProvisionEdgeFunction = async (payload: {
+    mode: ImportConflictMode;
+    overwritePassword?: boolean;
+    rows: Array<{
+      index?: number;
+      full_name: string;
+      email: string;
+      password?: string;
+      role: 'siswa' | 'guru' | 'kepsek' | 'yayasan' | 'admin';
+      kelas?: string;
+      jurusan?: string;
+      jenjang?: string;
+      extra?: string;
+      nik?: string;
+      position?: string;
+      teacherClasses?: string[];
+    }>;
+  }): Promise<
+    Array<{
+      index?: number;
+      email: string;
+      status: 'success' | 'updated' | 'skipped' | 'error';
+      message: string;
+      userId?: string;
+    }>
+  > => {
+    let {
+      data: { session },
+    } = await supabase.auth.getSession();
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (!session?.access_token || (session.expires_at && session.expires_at - nowSec < 60)) {
+      const refreshed = await supabase.auth.refreshSession();
+      session = refreshed.data.session;
+    }
+
+    if (!session?.access_token) {
+      throw new Error('Sesi Administrator tidak ditemukan atau sudah habis. Silakan login ulang.');
+    }
+
+    const res = await fetch(`${supabaseUrl}/functions/v1/admin-provision-users`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: supabaseAnonKey,
+        Authorization: `Bearer ${session.access_token}`,
+      },
+      body: JSON.stringify(payload),
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data?.error || data?.message || `Gagal memanggil server impor (HTTP ${res.status}).`);
+    }
+
+    return Array.isArray(data?.results) ? data.results : [];
+  };
+
   // ================= SINGLE ACCOUNT PROVISIONING =================
   const provisionSingleAccount = async (params: {
     email?: string;
@@ -445,11 +504,7 @@ export default function AdminDashboard() {
     studentJurusan?: string;
     studentNisn?: string;
   }) => {
-    const tempSupabase = createClient(supabaseUrl, supabaseAnonKey, {
-      auth: { persistSession: false, autoRefreshToken: false },
-    });
-
-    let effectiveEmail = params.email?.trim();
+    let effectiveEmail = params.email?.trim() || '';
     if (!effectiveEmail) {
       if (params.role === 'siswa') {
         const cleanNisn = (params.studentNisn || '').replace(/\D/g, '');
@@ -461,72 +516,35 @@ export default function AdminDashboard() {
       }
     }
 
-    const { data: authData, error: authError } = await tempSupabase.auth.signUp({
-      email: effectiveEmail,
-      password: params.password,
+    const results = await callAdminProvisionEdgeFunction({
+      mode: 'skip',
+      rows: [
+        {
+          index: 0,
+          full_name: params.fullName,
+          email: effectiveEmail,
+          password: params.password,
+          role: params.role,
+          kelas: params.role === 'siswa' ? params.studentKelas : undefined,
+          jurusan: params.studentJurusan,
+          jenjang: params.studentJenjang,
+          extra: params.role === 'siswa' ? params.studentNisn : params.teacherSubjects,
+          nik: params.teacherNik,
+          position: params.teacherPosition,
+          teacherClasses: params.teacherClasses,
+        },
+      ],
     });
 
-    if (authError) throw authError;
-    if (!authData.user) throw new Error('Gagal membuat user di sistem autentikasi.');
-
-    const userId = authData.user.id;
-
-    // 1. Upsert into public.users
-    const { error: userError } = await supabase.from('users').upsert({
-      id: userId,
-      email: effectiveEmail,
-      role: params.role,
-      is_active: true,
-    });
-    if (userError) throw userError;
-
-    // 2. Upsert into public.user_profiles
-    const { data: profileData, error: profileError } = await supabase
-      .from('user_profiles')
-      .upsert(
-        {
-          user_id: userId,
-          full_name: params.fullName.trim(),
-        },
-        { onConflict: 'user_id' }
-      )
-      .select()
-      .single();
-
-    if (profileError) throw profileError;
-
-    // 3. Role-specific table provisioning
-    if (params.role === 'guru' && profileData) {
-      const assignedClasses = params.teacherClasses || [];
-      await supabase.from('teachers').upsert(
-        {
-          profile_id: profileData.id,
-          nik: params.teacherNik ? params.teacherNik.trim() : null,
-          subjects: params.teacherSubjects || null,
-          position: params.teacherPosition || 'Guru / Wali Kelas',
-          certifications: JSON.stringify({
-            assigned_classes: assignedClasses,
-            updated_at: new Date().toISOString(),
-          }),
-        },
-        { onConflict: 'profile_id' }
-      );
-    } else if (params.role === 'siswa' && profileData) {
-      const eduLevel = params.studentJenjang?.includes('SMP') ? 'SMP' : 'SMA';
-      const notesPayload = {
-        jenjang: params.studentJenjang || 'SMK Budi Utomo',
-        kelas: params.studentKelas || 'XI Bisnis Digital',
-        jurusan: params.studentJurusan || 'Bisnis Digital',
-      };
-      await supabase.from('students').upsert(
-        {
-          profile_id: profileData.id,
-          nisn: params.studentNisn ? params.studentNisn.trim() : null,
-          education_level: eduLevel,
-          notes: JSON.stringify(notesPayload),
-        },
-        { onConflict: 'profile_id' }
-      );
+    const first = results[0];
+    if (!first) {
+      throw new Error('Tidak ada respons dari server saat membuat akun.');
+    }
+    if (first.status === 'skipped') {
+      throw new Error('Akun dengan Email, NISN, atau NIK tersebut sudah terdaftar di sistem.');
+    }
+    if (first.status === 'error') {
+      throw new Error(first.message || 'Gagal membuat akun baru.');
     }
   };
 
@@ -917,21 +935,6 @@ export default function AdminDashboard() {
     return 'siswa';
   };
 
-  const parseImportTeacherClasses = (rawKelas: string): string[] => {
-    const cleaned = rawKelas.trim();
-    if (!cleaned) return [];
-    if (/^semua[\s_]*kelas$/i.test(cleaned)) return ['SEMUA_KELAS'];
-    return cleaned
-      .split(/[;|,]/)
-      .map((s) => s.trim())
-      .filter(Boolean)
-      .map((s) => (/^semua[\s_]*kelas$/i.test(s) ? 'SEMUA_KELAS' : s));
-  };
-
-  const isSmpClassName = (cls: string): boolean => {
-    return /kelas\s*(vii|viii|ix|7|8|9)/i.test(cls) || /^(vii|viii|ix|7|8|9)[a-z0-9\s-]*$/i.test(cls.trim());
-  };
-
   const findExistingUserForImport = (params: {
     email: string;
     role: BulkImportRow['role'];
@@ -1069,219 +1072,6 @@ export default function AdminDashboard() {
     e.target.value = '';
   };
 
-  const updateExistingAccountFromImport = async (
-    existingUser: any,
-    row: BulkImportRow,
-    mode: 'overwrite' | 'fill_empty'
-  ): Promise<{ updated: boolean; message: string }> => {
-    const userId = existingUser.id;
-    let changed = false;
-
-    const isPlaceholder = (val?: string | null) => {
-      const s = String(val || '').trim().toLowerCase();
-      return !s || s === '-' || s === 'belum pilih kelas' || s === 'tanpa nama' || s === 'smk/smp budi utomo';
-    };
-
-    // 1. Update public.users
-    const targetRole = mode === 'overwrite' ? row.role : existingUser.role || row.role;
-    if (mode === 'overwrite' && (existingUser.role !== targetRole || existingUser.is_active === false)) {
-      const { error: uErr } = await supabase
-        .from('users')
-        .update({ role: targetRole, is_active: true })
-        .eq('id', userId);
-      if (uErr) throw uErr;
-      changed = true;
-    }
-
-    // 2. Ensure / update user_profiles
-    const { data: existingProfile } = await supabase
-      .from('user_profiles')
-      .select('id, full_name')
-      .eq('user_id', userId)
-      .maybeSingle();
-
-    let profileId = existingProfile?.id;
-    if (!profileId) {
-      const { data: newProf, error: pInsErr } = await supabase
-        .from('user_profiles')
-        .insert({ user_id: userId, full_name: row.full_name.trim() })
-        .select('id')
-        .single();
-      if (pInsErr) throw pInsErr;
-      profileId = newProf.id;
-      changed = true;
-    } else if (row.full_name.trim()) {
-      const shouldUpdateName =
-        mode === 'overwrite'
-          ? existingProfile?.full_name !== row.full_name.trim()
-          : isPlaceholder(existingProfile?.full_name);
-      if (shouldUpdateName) {
-        const { error: pUpdErr } = await supabase
-          .from('user_profiles')
-          .update({ full_name: row.full_name.trim() })
-          .eq('id', profileId);
-        if (pUpdErr) throw pUpdErr;
-        changed = true;
-      }
-    }
-
-    // 3. Role-specific table update
-    if (targetRole === 'siswa' && profileId) {
-      const { data: sRow } = await supabase
-        .from('students')
-        .select('*')
-        .eq('profile_id', profileId)
-        .maybeSingle();
-
-      const existingNotes = parseStudentNotes(sRow);
-      const curKelas = existingNotes.kelas || '';
-      const curJurusan = existingNotes.jurusan || '';
-      const curJenjang = existingNotes.jenjang || '';
-      const curNisn = sRow?.nisn || '';
-
-      const inferredSmp = isSmpClassName(row.kelas || curKelas);
-      const nextKelas =
-        mode === 'overwrite'
-          ? row.kelas || curKelas || (inferredSmp ? 'Kelas VII' : 'XI Bisnis Digital')
-          : isPlaceholder(curKelas) && row.kelas
-          ? row.kelas
-          : curKelas;
-      const nextJenjang =
-        mode === 'overwrite'
-          ? row.jenjang || curJenjang || (inferredSmp ? 'SMP Budi Utomo' : 'SMK Budi Utomo')
-          : isPlaceholder(curJenjang) && row.jenjang
-          ? row.jenjang
-          : curJenjang;
-      const nextJurusan =
-        mode === 'overwrite'
-          ? row.jurusan || curJurusan || (inferredSmp ? 'Umum (SMP)' : 'Bisnis Digital')
-          : isPlaceholder(curJurusan) && row.jurusan
-          ? row.jurusan
-          : curJurusan;
-      const nextNisn =
-        mode === 'overwrite'
-          ? row.extra || curNisn || null
-          : isPlaceholder(curNisn) && row.extra
-          ? row.extra
-          : curNisn || null;
-
-      const eduLevel =
-        nextJenjang.toUpperCase().includes('SMP') || isSmpClassName(nextKelas) ? 'SMP' : 'SMA';
-
-      const studentChanged =
-        !sRow?.id ||
-        nextKelas !== curKelas ||
-        nextJurusan !== curJurusan ||
-        nextJenjang !== curJenjang ||
-        (nextNisn || '') !== (curNisn || '') ||
-        sRow?.education_level !== eduLevel;
-
-      if (studentChanged) {
-        const updatedNotes = {
-          ...existingNotes,
-          jenjang: nextJenjang,
-          kelas: nextKelas,
-          jurusan: nextJurusan,
-        };
-        if (sRow?.id) {
-          const { error: sUpdErr } = await supabase
-            .from('students')
-            .update({
-              nisn: nextNisn,
-              education_level: eduLevel,
-              notes: JSON.stringify(updatedNotes),
-            })
-            .eq('id', sRow.id);
-          if (sUpdErr) throw sUpdErr;
-        } else {
-          const { error: sInsErr } = await supabase.from('students').insert({
-            profile_id: profileId,
-            nisn: nextNisn,
-            education_level: eduLevel,
-            notes: JSON.stringify(updatedNotes),
-          });
-          if (sInsErr) throw sInsErr;
-        }
-        changed = true;
-      }
-    } else if (targetRole === 'guru' && profileId) {
-      const { data: tRow } = await supabase
-        .from('teachers')
-        .select('*')
-        .eq('profile_id', profileId)
-        .maybeSingle();
-
-      const existingClasses = parseTeacherClasses(tRow);
-      const parsedExcelClasses = parseImportTeacherClasses(row.kelas);
-      const curNik = tRow?.nik || '';
-      const curSubjects = tRow?.subjects || '';
-
-      const nextClasses =
-        mode === 'overwrite'
-          ? parsedExcelClasses.length > 0
-            ? parsedExcelClasses
-            : existingClasses.length > 0
-            ? existingClasses
-            : ['SEMUA_KELAS']
-          : existingClasses.length === 0 && parsedExcelClasses.length > 0
-          ? parsedExcelClasses
-          : existingClasses;
-
-      const nextNik =
-        mode === 'overwrite'
-          ? row.nik || curNik || null
-          : isPlaceholder(curNik) && row.nik
-          ? row.nik
-          : curNik || null;
-
-      const nextSubjects =
-        mode === 'overwrite'
-          ? row.extra || curSubjects || null
-          : isPlaceholder(curSubjects) && row.extra
-          ? row.extra
-          : curSubjects || null;
-
-      const teacherChanged =
-        !tRow?.id ||
-        JSON.stringify(nextClasses) !== JSON.stringify(existingClasses) ||
-        (nextNik || '') !== (curNik || '') ||
-        (nextSubjects || '') !== (curSubjects || '');
-
-      if (teacherChanged) {
-        const payload = {
-          profile_id: profileId,
-          nik: nextNik,
-          subjects: nextSubjects,
-          position: tRow?.position || 'Guru / Wali Kelas',
-          certifications: JSON.stringify({
-            assigned_classes: nextClasses,
-            updated_at: new Date().toISOString(),
-          }),
-        };
-        if (tRow?.id) {
-          const { error: tUpdErr } = await supabase.from('teachers').update(payload).eq('id', tRow.id);
-          if (tUpdErr) throw tUpdErr;
-        } else {
-          const { error: tInsErr } = await supabase.from('teachers').insert(payload);
-          if (tInsErr) throw tInsErr;
-        }
-        changed = true;
-      }
-    }
-
-    if (!changed) {
-      return {
-        updated: false,
-        message: mode === 'fill_empty' ? 'Sudah lengkap (tidak berubah)' : 'Data sudah sama',
-      };
-    }
-
-    return {
-      updated: true,
-      message: mode === 'overwrite' ? 'Data ditimpa & diperbarui' : 'Kolom kosong dilengkapi',
-    };
-  };
-
   const handleRunBulkImport = async () => {
     if (importRows.length === 0) return;
     setImporting(true);
@@ -1300,144 +1090,91 @@ export default function AdminDashboard() {
     }));
     setImportRows([...updated]);
 
+    const pendingIndices: number[] = [];
     for (let i = 0; i < updated.length; i++) {
-      const row = updated[i];
-      if (row.status === 'success') {
+      if (updated[i].status === 'success') {
         createdCount++;
-        setImportProgress({ done: i + 1, total: updated.length });
-        continue;
+      } else {
+        pendingIndices.push(i);
       }
+    }
 
-      try {
-        // 1. Check if account already exists in public.users
-        const localMatch = findExistingUserForImport({
+    let processedSoFar = updated.length - pendingIndices.length;
+    setImportProgress({ done: processedSoFar, total: updated.length });
+
+    // Send in fast server-side batches of 20 rows via Edge Function (ZERO Auth rate limit!)
+    const BATCH_SIZE = 20;
+
+    for (let start = 0; start < pendingIndices.length; start += BATCH_SIZE) {
+      const batchIdxSlice = pendingIndices.slice(start, start + BATCH_SIZE);
+      const batchRows = batchIdxSlice.map((rowIdx) => {
+        const row = updated[rowIdx];
+        return {
+          index: rowIdx,
+          full_name: row.full_name,
           email: row.email,
+          password: row.password,
           role: row.role,
+          kelas: row.kelas,
+          jurusan: row.jurusan,
+          jenjang: row.jenjang,
           extra: row.extra,
           nik: row.nik,
+        };
+      });
+
+      try {
+        const batchResults = await callAdminProvisionEdgeFunction({
+          mode: importConflictMode,
+          overwritePassword: importConflictMode !== 'skip' && importOverwritePassword,
+          rows: batchRows,
         });
 
-        let existingUser = localMatch?.user || null;
-        if (!existingUser && row.email) {
-          const { data: dbUser } = await supabase
-            .from('users')
-            .select('*, user_profiles(*)')
-            .ilike('email', row.email.trim())
-            .maybeSingle();
-          if (dbUser) existingUser = dbUser;
-        }
+        const resultByIdx = new Map<number, (typeof batchResults)[number]>();
+        batchResults.forEach((r, pos) => {
+          const targetIdx = typeof r.index === 'number' ? r.index : batchIdxSlice[pos];
+          if (typeof targetIdx === 'number') {
+            resultByIdx.set(targetIdx, r);
+          }
+        });
 
-        if (existingUser) {
-          if (importConflictMode === 'skip') {
-            updated[i] = {
-              ...row,
-              existingUserId: existingUser.id,
-              status: 'skipped',
-              message: 'Dilewati (sudah terdaftar)',
+        for (const rowIdx of batchIdxSlice) {
+          const res = resultByIdx.get(rowIdx);
+          if (!res) {
+            updated[rowIdx] = {
+              ...updated[rowIdx],
+              status: 'error',
+              message: 'Tidak ada respons dari server untuk baris ini',
             };
-            skippedCount++;
+            errorCount++;
           } else {
-            const res = await updateExistingAccountFromImport(existingUser, row, importConflictMode);
-            if (res.updated) {
-              updated[i] = {
-                ...row,
-                existingUserId: existingUser.id,
-                status: 'updated',
-                message: res.message,
-              };
-              updatedCount++;
-            } else {
-              updated[i] = {
-                ...row,
-                existingUserId: existingUser.id,
-                status: 'skipped',
-                message: res.message,
-              };
-              skippedCount++;
-            }
-          }
-        } else {
-          // 2. Account is brand new -> validate password & provision
-          if (!row.password || row.password.length < 6) {
-            throw new Error('Password wajib min. 6 karakter untuk akun baru');
-          }
-
-          const teacherClasses = row.role === 'guru' ? parseImportTeacherClasses(row.kelas) : [];
-          const inferredSmp = isSmpClassName(row.kelas);
-
-          try {
-            await provisionSingleAccount({
-              email: row.email,
-              password: row.password,
-              fullName: row.full_name,
-              role: row.role,
-              teacherClasses: teacherClasses.length > 0 ? teacherClasses : ['SEMUA_KELAS'],
-              teacherSubjects: row.extra,
-              teacherPosition: 'Guru / Wali Kelas',
-              teacherNik: row.nik,
-              studentJenjang: row.jenjang || (inferredSmp ? 'SMP Budi Utomo' : 'SMK Budi Utomo'),
-              studentKelas: row.kelas || (inferredSmp ? 'Kelas VII' : 'XI Bisnis Digital'),
-              studentJurusan: row.jurusan || (inferredSmp ? 'Umum (SMP)' : 'Bisnis Digital'),
-              studentNisn: row.extra,
-            });
-
-            updated[i] = { ...row, status: 'success', message: 'Akun baru berhasil dibuat' };
-            createdCount++;
-          } catch (provisionErr: any) {
-            const errMsg = String(provisionErr?.message || '');
-            const isAlreadyRegistered = /already\s+(been\s+)?registered|user_already_exists/i.test(errMsg);
-
-            if (!isAlreadyRegistered) throw provisionErr;
-
-            // Orphan auth user (exists in auth.users, missing in public.users)
-            if (importConflictMode === 'skip') {
-              updated[i] = { ...row, status: 'skipped', message: 'Dilewati (sudah ada di Auth)' };
-              skippedCount++;
-            } else {
-              const tempSupabase = createClient(supabaseUrl, supabaseAnonKey, {
-                auth: { persistSession: false, autoRefreshToken: false },
-              });
-              const { data: signInData, error: signInErr } = await tempSupabase.auth.signInWithPassword({
-                email: row.email.trim(),
-                password: row.password,
-              });
-
-              if (signInErr || !signInData.user) {
-                throw new Error('Email sudah ada di Auth (password Excel tidak cocok untuk pemulihan)');
-              }
-
-              const recoveredId = signInData.user.id;
-              const { error: uUpsertErr } = await supabase.from('users').upsert({
-                id: recoveredId,
-                email: row.email.trim(),
-                role: row.role,
-                is_active: true,
-              });
-              if (uUpsertErr) throw uUpsertErr;
-
-              await updateExistingAccountFromImport(
-                { id: recoveredId, email: row.email.trim(), role: row.role, is_active: true },
-                row,
-                importConflictMode
-              );
-
-              updated[i] = {
-                ...row,
-                existingUserId: recoveredId,
-                status: 'updated',
-                message: 'Akun dipulihkan & diperbarui',
-              };
-              updatedCount++;
-            }
+            updated[rowIdx] = {
+              ...updated[rowIdx],
+              existingUserId: res.userId || updated[rowIdx].existingUserId,
+              status: res.status,
+              message: res.message,
+            };
+            if (res.status === 'success') createdCount++;
+            else if (res.status === 'updated') updatedCount++;
+            else if (res.status === 'skipped') skippedCount++;
+            else errorCount++;
           }
         }
-      } catch (err: any) {
-        updated[i] = { ...row, status: 'error', message: err.message || 'Gagal diproses' };
-        errorCount++;
+      } catch (batchErr: any) {
+        const errMsg = batchErr?.message || 'Gagal menghubungi server impor';
+        for (const rowIdx of batchIdxSlice) {
+          updated[rowIdx] = {
+            ...updated[rowIdx],
+            status: 'error',
+            message: errMsg,
+          };
+          errorCount++;
+        }
       }
 
+      processedSoFar += batchIdxSlice.length;
       setImportRows([...updated]);
-      setImportProgress({ done: i + 1, total: updated.length });
+      setImportProgress({ done: processedSoFar, total: updated.length });
     }
 
     setImporting(false);
@@ -3723,8 +3460,8 @@ export default function AdminDashboard() {
                   <p className="text-xs font-extrabold text-blue-950">
                     Opsi Jika Akun Sudah Terdaftar di Sistem (Email / NISN / NIK Sama):
                   </p>
-                  <span className="text-[11px] font-semibold text-blue-700">
-                    Password login lama akun yang sudah terdaftar tetap aman
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-extrabold border border-emerald-200">
+                    ⚡ Mode Server Admin — Bebas Rate Limit
                   </span>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
@@ -3790,6 +3527,22 @@ export default function AdminDashboard() {
                     </p>
                   </button>
                 </div>
+
+                {importConflictMode !== 'skip' && (
+                  <label className="flex items-center gap-2 pt-1 text-[11px] font-semibold text-blue-900 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={importOverwritePassword}
+                      disabled={importing}
+                      onChange={(e) => setImportOverwritePassword(e.target.checked)}
+                      className="rounded border-blue-300 text-blue-600 focus:ring-blue-500"
+                    />
+                    <span>
+                      Sekalian reset password akun yang sudah terdaftar sesuai kolom <code className="bg-white/80 px-1 rounded font-bold">PASSWORD</code> di Excel{' '}
+                      <span className="text-blue-700/80 font-normal">(jika tidak dicentang, password lama pengguna tetap aman)</span>
+                    </span>
+                  </label>
+                )}
               </div>
 
               {importRows.length > 0 && (() => {
