@@ -35,7 +35,9 @@ import {
   Check,
   RefreshCw,
   SkipForward,
+  Smartphone,
 } from 'lucide-react';
+import { provisionStudentOrParentAccount } from '../utils/provisionHelper';
 import {
   loadMasterData,
   loadLandingConfig,
@@ -103,8 +105,18 @@ interface BulkImportRow {
 export default function AdminDashboard() {
   const navigate = useNavigate();
 
-  // Active Main Tab: 'users' | 'master_data' | 'school_location' | 'landing_page'
-  const [activeMainTab, setActiveMainTab] = useState<'users' | 'master_data' | 'school_location' | 'landing_page'>('users');
+  // Active Main Tab: 'users' | 'master_data' | 'school_location' | 'landing_page' | 'app_version'
+  const [activeMainTab, setActiveMainTab] = useState<'users' | 'master_data' | 'school_location' | 'landing_page' | 'app_version'>('users');
+
+  // App Version Config (Play Store Force Update)
+  const [versionConfig, setVersionConfig] = useState({
+    latest_version: '1.2.0',
+    min_required_version: '1.2.0',
+    force_update: true,
+    play_store_url: 'https://play.google.com/store/apps/details?id=com.budiutomo.aktivitasku',
+    release_notes: 'Pembaruan wajib AKTIVITAS.KU v1.2.0',
+  });
+  const [savingVersion, setSavingVersion] = useState(false);
 
   // Master Data & Landing Page Config & School Location State
   const [masterData, setMasterData] = useState<MasterDataConfig>(DEFAULT_MASTER_DATA);
@@ -147,7 +159,10 @@ export default function AdminDashboard() {
   const [newEmail, setNewEmail] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [newFullName, setNewFullName] = useState('');
-  const [newRole, setNewRole] = useState<'siswa' | 'guru' | 'kepsek' | 'yayasan' | 'admin'>('guru');
+  const [newRole, setNewRole] = useState<'siswa' | 'guru' | 'kepsek' | 'yayasan' | 'admin' | 'ortu'>('guru');
+  const [newParentChildNisn, setNewParentChildNisn] = useState('');
+  const [newParentRelation, setNewParentRelation] = useState<'Ayah' | 'Ibu' | 'Wali'>('Wali');
+  const [newParentOccupation, setNewParentOccupation] = useState('');
   const [newTeacherNik, setNewTeacherNik] = useState('');
   const [newTeacherClasses, setNewTeacherClasses] = useState<string[]>([]);
   const [newTeacherAllClasses, setNewTeacherAllClasses] = useState(false);
@@ -163,7 +178,7 @@ export default function AdminDashboard() {
   // Edit User Modal State
   const [editingUser, setEditingUser] = useState<any | null>(null);
   const [editFullName, setEditFullName] = useState('');
-  const [editRole, setEditRole] = useState<'siswa' | 'guru' | 'kepsek' | 'yayasan' | 'admin'>('guru');
+  const [editRole, setEditRole] = useState<'siswa' | 'guru' | 'kepsek' | 'yayasan' | 'admin' | 'ortu'>('guru');
   const [editTeacherNik, setEditTeacherNik] = useState('');
   const [editTeacherClasses, setEditTeacherClasses] = useState<string[]>([]);
   const [editTeacherAllClasses, setEditTeacherAllClasses] = useState(false);
@@ -216,14 +231,49 @@ export default function AdminDashboard() {
   };
 
   const loadConfigs = async () => {
-    const [m, l, s] = await Promise.all([
+    const [m, l, s, vRes] = await Promise.all([
       loadMasterData(),
       loadLandingConfig(),
       loadSchoolLocationConfig(),
+      supabase.from('app_version_config').select('*').eq('id', 1).maybeSingle(),
     ]);
     setMasterData(m);
     setLandingConfig(l);
     setSchoolConfig(s);
+    if (vRes?.data) {
+      setVersionConfig({
+        latest_version: vRes.data.latest_version || '1.2.0',
+        min_required_version: vRes.data.min_required_version || '1.2.0',
+        force_update: vRes.data.force_update !== false,
+        play_store_url: vRes.data.play_store_url || 'https://play.google.com/store/apps/details?id=com.budiutomo.aktivitasku',
+        release_notes: vRes.data.release_notes || '',
+      });
+    }
+  };
+
+  const handleSaveVersionConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingVersion(true);
+    try {
+      const { error } = await supabase.from('app_version_config').upsert(
+        {
+          id: 1,
+          latest_version: versionConfig.latest_version.trim(),
+          min_required_version: versionConfig.min_required_version.trim(),
+          force_update: versionConfig.force_update,
+          play_store_url: versionConfig.play_store_url.trim(),
+          release_notes: versionConfig.release_notes.trim(),
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'id' }
+      );
+      if (error) throw error;
+      showToast('✅ Pengaturan versi & Force Update Play Store berhasil disimpan!');
+    } catch (err: any) {
+      alert('Gagal menyimpan pengaturan versi: ' + err.message);
+    } finally {
+      setSavingVersion(false);
+    }
   };
 
   const handleSaveSchoolLocation = async () => {
@@ -552,6 +602,32 @@ export default function AdminDashboard() {
     e.preventDefault();
     setCreating(true);
     try {
+      if (newRole === 'ortu') {
+        if (!newParentChildNisn.trim()) {
+          alert('Masukkan NISN Anak yang akan dipantau oleh akun Orang Tua.');
+          setCreating(false);
+          return;
+        }
+        await provisionStudentOrParentAccount({
+          role: 'ortu',
+          fullName: newFullName,
+          email: newEmail.trim() || undefined,
+          password: newPassword,
+          childNisn: newParentChildNisn,
+          relation: newParentRelation,
+          occupation: newParentOccupation,
+        });
+        setShowAddModal(false);
+        setNewEmail('');
+        setNewPassword('');
+        setNewFullName('');
+        setNewParentChildNisn('');
+        setNewParentOccupation('');
+        await fetchAllData();
+        showToast(`Akun Orang Tua ${newFullName} berhasil dibuat!`);
+        return;
+      }
+
       const finalTeacherClasses = newTeacherAllClasses ? ['SEMUA_KELAS'] : newTeacherClasses;
       if (newRole === 'guru' && finalTeacherClasses.length === 0) {
         alert('Pilih minimal 1 kelas yang diajar oleh Guru ini (atau centang "Semua Kelas").');
@@ -1237,6 +1313,7 @@ export default function AdminDashboard() {
       admin: users.filter((u) => u.role === 'admin').length,
       guru: users.filter((u) => u.role === 'guru').length,
       siswa: users.filter((u) => u.role === 'siswa').length,
+      ortu: users.filter((u) => u.role === 'ortu').length,
       kepsek: users.filter((u) => u.role === 'kepsek').length,
       yayasan: users.filter((u) => u.role === 'yayasan').length,
     };
@@ -1581,6 +1658,18 @@ export default function AdminDashboard() {
             <Palette size={16} />
             <span>Pengaturan Landing Page</span>
           </button>
+
+          <button
+            onClick={() => setActiveMainTab('app_version')}
+            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
+              activeMainTab === 'app_version'
+                ? 'bg-purple-600 text-white shadow-xs'
+                : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            <Smartphone size={16} />
+            <span>Versi & Force Update Play Store</span>
+          </button>
         </div>
       </header>
 
@@ -1647,6 +1736,7 @@ export default function AdminDashboard() {
                   <option value="all">Semua Role ({roleCounts.total})</option>
                   <option value="guru">Guru ({roleCounts.guru})</option>
                   <option value="siswa">Siswa ({roleCounts.siswa})</option>
+                  <option value="ortu">Orang Tua ({roleCounts.ortu})</option>
                   <option value="kepsek">Kepala Sekolah ({roleCounts.kepsek})</option>
                   <option value="yayasan">Yayasan ({roleCounts.yayasan})</option>
                   <option value="admin">Admin ({roleCounts.admin})</option>
@@ -2863,6 +2953,93 @@ export default function AdminDashboard() {
             </div>
           </div>
         )}
+
+        {/* ================= TAB 5: VERSI APLIKASI & FORCE UPDATE PLAY STORE ================= */}
+        {activeMainTab === 'app_version' && (
+          <div className="bg-white rounded-3xl border border-slate-200 shadow-xs p-6 max-w-2xl space-y-5">
+            <div>
+              <h2 className="text-lg font-extrabold text-slate-900 flex items-center gap-2">
+                <Smartphone size={20} className="text-purple-600" />
+                Kontrol Versi & Pembaruan Wajib Google Play Store
+              </h2>
+              <p className="text-xs text-slate-500 mt-1">
+                Setiap kali Anda merilis versi baru di Play Store, naikkan nilai versi di bawah ini. Aplikasi siswa/orang tua dengan versi lama akan langsung diminta update ke Google Play Store.
+              </p>
+            </div>
+
+            <form onSubmit={handleSaveVersionConfig} className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Versi Terbaru Play Store</label>
+                  <input
+                    type="text"
+                    required
+                    value={versionConfig.latest_version}
+                    onChange={(e) => setVersionConfig({ ...versionConfig, latest_version: e.target.value })}
+                    placeholder="1.2.0"
+                    className="w-full border border-slate-300 rounded-xl px-3.5 py-2 text-sm font-mono font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Versi Minimum Diizinkan</label>
+                  <input
+                    type="text"
+                    required
+                    value={versionConfig.min_required_version}
+                    onChange={(e) => setVersionConfig({ ...versionConfig, min_required_version: e.target.value })}
+                    placeholder="1.2.0"
+                    className="w-full border border-slate-300 rounded-xl px-3.5 py-2 text-sm font-mono font-bold"
+                  />
+                </div>
+              </div>
+
+              <label className="flex items-center gap-3 p-3.5 rounded-2xl bg-amber-50 border border-amber-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={versionConfig.force_update}
+                  onChange={(e) => setVersionConfig({ ...versionConfig, force_update: e.target.checked })}
+                  className="w-4 h-4 accent-purple-600"
+                />
+                <div>
+                  <div className="text-xs font-extrabold text-amber-950">Paksa Update (Force Update Wajib)</div>
+                  <div className="text-[11px] text-amber-800">
+                    Jika aktif, pengguna di bawah versi minimum tidak bisa menutup popup sebelum update di Play Store.
+                  </div>
+                </div>
+              </label>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">URL Google Play Store</label>
+                <input
+                  type="url"
+                  required
+                  value={versionConfig.play_store_url}
+                  onChange={(e) => setVersionConfig({ ...versionConfig, play_store_url: e.target.value })}
+                  className="w-full border border-slate-300 rounded-xl px-3.5 py-2 text-xs font-mono"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Catatan Rilis (Release Notes)</label>
+                <textarea
+                  rows={3}
+                  value={versionConfig.release_notes}
+                  onChange={(e) => setVersionConfig({ ...versionConfig, release_notes: e.target.value })}
+                  className="w-full border border-slate-300 rounded-xl px-3.5 py-2 text-xs"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={savingVersion}
+                className="px-5 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-extrabold flex items-center gap-2 cursor-pointer disabled:opacity-60"
+              >
+                <Save size={15} />
+                <span>{savingVersion ? 'Menyimpan...' : 'Simpan Pengaturan Force Update'}</span>
+              </button>
+            </form>
+          </div>
+        )}
       </main>
 
       {/* MODAL 1: TAMBAH AKUN BARU (SATU PER SATU) */}
@@ -2895,10 +3072,11 @@ export default function AdminDashboard() {
                 <label className="block text-xs font-bold text-slate-700 mb-2">
                   Pilih Role / Jabatan Akun <span className="text-red-500">*</span>
                 </label>
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
                   {[
                     { id: 'guru', label: 'Guru / Wali' },
                     { id: 'siswa', label: 'Siswa' },
+                    { id: 'ortu', label: 'Orang Tua' },
                     { id: 'kepsek', label: 'Kepsek' },
                     { id: 'yayasan', label: 'Yayasan' },
                     { id: 'admin', label: 'Admin' },
@@ -2947,11 +3125,19 @@ export default function AdminDashboard() {
                   </div>
                   <input
                     type="email"
-                    required={newRole !== 'siswa' && newRole !== 'guru'}
+                    required={newRole !== 'siswa' && newRole !== 'guru' && newRole !== 'ortu'}
                     value={newEmail}
                     onChange={(e) => setNewEmail(e.target.value)}
                     className="w-full border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm focus:ring-2 focus:ring-blue-500"
-                    placeholder={newRole === 'siswa' ? 'Kosongkan jika siswa login via NISN' : newRole === 'guru' ? 'Kosongkan jika guru login via NIK' : 'nama@budiutomo.com'}
+                    placeholder={
+                      newRole === 'siswa'
+                        ? 'Kosongkan jika siswa login via NISN'
+                        : newRole === 'guru'
+                        ? 'Kosongkan jika guru login via NIK'
+                        : newRole === 'ortu'
+                        ? 'Kosongkan = ortu.<NISN>@ortu.budiutomo.id'
+                        : 'nama@budiutomo.com'
+                    }
                   />
                   <p className="text-[10px] text-slate-400 mt-1">
                     {newRole === 'siswa'
@@ -3072,6 +3258,50 @@ export default function AdminDashboard() {
                         onChange={(e) => setNewTeacherPosition(e.target.value)}
                         placeholder="Wali Kelas / Guru Mapel"
                         className="w-full border border-teal-300 rounded-xl px-3 py-2 text-xs bg-white"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Dynamic Fields for ORANG TUA */}
+              {newRole === 'ortu' && (
+                <div className="p-4 rounded-2xl bg-amber-50/70 border border-amber-200 space-y-3">
+                  <h3 className="text-xs font-extrabold text-amber-900 uppercase tracking-wider">
+                    Tautkan Akun Orang Tua ke Siswa (Hanya Lihat)
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-xs font-bold text-amber-900 mb-1">NISN Anak *</label>
+                      <input
+                        type="text"
+                        required
+                        value={newParentChildNisn}
+                        onChange={(e) => setNewParentChildNisn(e.target.value)}
+                        placeholder="Contoh: 0081234567"
+                        className="w-full border border-amber-300 rounded-xl px-3 py-2 text-xs bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-amber-900 mb-1">Hubungan</label>
+                      <select
+                        value={newParentRelation}
+                        onChange={(e) => setNewParentRelation(e.target.value as any)}
+                        className="w-full border border-amber-300 rounded-xl px-3 py-2 text-xs bg-white font-semibold"
+                      >
+                        <option value="Ayah">Ayah</option>
+                        <option value="Ibu">Ibu</option>
+                        <option value="Wali">Wali</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-amber-900 mb-1">Pekerjaan</label>
+                      <input
+                        type="text"
+                        value={newParentOccupation}
+                        onChange={(e) => setNewParentOccupation(e.target.value)}
+                        placeholder="Wiraswasta / PNS"
+                        className="w-full border border-amber-300 rounded-xl px-3 py-2 text-xs bg-white"
                       />
                     </div>
                   </div>
@@ -3207,6 +3437,7 @@ export default function AdminDashboard() {
                   >
                     <option value="guru">Guru / Wali Kelas</option>
                     <option value="siswa">Siswa</option>
+                    <option value="ortu">Orang Tua / Wali</option>
                     <option value="kepsek">Kepala Sekolah</option>
                     <option value="yayasan">Yayasan</option>
                     <option value="admin">Administrator</option>

@@ -115,6 +115,11 @@ export default function TabLayout() {
   const checkTabAccess = (e: any) => {
     try {
       const cached = getCachedUserStudentProfile();
+      if (cached?.role === 'ortu') {
+        e.preventDefault();
+        router.replace('/parent');
+        return;
+      }
       if (cached && !isProfileComplete(cached)) {
         e.preventDefault();
         Alert.alert(
@@ -127,6 +132,10 @@ export default function TabLayout() {
 
       if (!cached) {
         getUserStudentProfile().then((userProfile) => {
+          if (userProfile?.role === 'ortu') {
+            router.replace('/parent');
+            return;
+          }
           if (!isProfileComplete(userProfile)) {
             Alert.alert(
               '⚠️ Profil Belum Lengkap',

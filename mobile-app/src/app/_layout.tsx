@@ -3,6 +3,7 @@ import { Stack, router } from 'expo-router';
 import { View, Text, TouchableOpacity, Platform } from 'react-native';
 import { configureReminderNotificationHandler, listenReminderTaps } from '../utils/kaihReminders';
 import LiveCenter from '../components/LiveCenter';
+import { ForceUpdateGate } from '../components/ForceUpdateGate';
 
 if (Platform.OS === 'web' && typeof window !== 'undefined') {
   window.addEventListener('unhandledrejection', (event) => {
@@ -38,14 +39,18 @@ export default function RootLayout() {
   useEffect(() => {
     configureReminderNotificationHandler();
     const timers: ReturnType<typeof setTimeout>[] = [];
-    const stopListening = listenReminderTaps((planId) => {
+    const stopListening = listenReminderTaps(({ kind, planId }) => {
       // Jeda singkat agar proses pengecekan login di layar awal selesai lebih dulu
       const t = setTimeout(() => {
         try {
-          router.push({
-            pathname: '/input',
-            params: planId ? { mode: 'realize', planId } : { mode: 'realize' },
-          });
+          if (kind === 'schedule') {
+            router.push('/schedule');
+          } else {
+            router.push({
+              pathname: '/input',
+              params: planId ? { mode: 'realize', planId } : { mode: 'realize' },
+            });
+          }
         } catch {}
       }, 1200);
       timers.push(t);
@@ -69,9 +74,13 @@ export default function RootLayout() {
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
         <Stack.Screen name="biodata" options={{ headerShown: false }} />
         <Stack.Screen name="input" options={{ headerShown: false }} />
+        <Stack.Screen name="schedule" options={{ headerShown: false }} />
+        <Stack.Screen name="parent-login" options={{ headerShown: false }} />
+        <Stack.Screen name="parent" options={{ headerShown: false }} />
       </Stack>
       {/* Pop-up pesan/notifikasi guru & Kuis Live realtime */}
       <LiveCenter />
+      <ForceUpdateGate />
     </>
   );
 }

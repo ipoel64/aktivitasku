@@ -14,6 +14,7 @@ import Dashboard from './pages/Dashboard';
 import AdminDashboard from './pages/AdminDashboard';
 import PrincipalDashboard from './pages/PrincipalDashboard';
 import FoundationDashboard from './pages/FoundationDashboard';
+import ParentDashboard from './pages/ParentDashboard';
 import KaihLoadingScreen from './components/KaihLoadingScreen';
 
 function ExternalRedirect({ to, message }: { to: string; message: string }) {
@@ -104,11 +105,12 @@ function App() {
   // Kepsek & Yayasan use the same rich claymorphic portal as Guru (/dashboard) in read-only monitoring mode
   const getHomeRoute = () => {
     if (role === 'admin') return '/admin';
+    if (role === 'ortu') return '/parent';
     if (['guru', 'kepsek', 'yayasan'].includes(role || '')) return '/dashboard';
     return '/'; // Fallback if no role or unauthenticated
   };
 
-  const hasValidWebRole = Boolean(session && ['admin', 'guru', 'kepsek', 'yayasan'].includes(role || ''));
+  const hasValidWebRole = Boolean(session && ['admin', 'guru', 'kepsek', 'yayasan', 'ortu'].includes(role || ''));
   const homeRoute = getHomeRoute();
   const onLandingDomain = isLandingHost();
   const onAppSubdomain = isAppSubdomainHost();
@@ -162,6 +164,16 @@ function App() {
               <AdminDashboard />
             ) : (
               <Navigate to="/" replace />
+            )
+          }
+        />
+        <Route
+          path="/parent"
+          element={
+            session && role === 'ortu' ? (
+              <ParentDashboard />
+            ) : (
+              <Navigate to={homeRoute} replace />
             )
           }
         />

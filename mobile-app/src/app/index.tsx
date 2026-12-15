@@ -55,7 +55,9 @@ export default function LandingPageScreen() {
           setTimeout(() => {
             if (!isMounted) return;
             try {
-              if (isProfileComplete(userProfile)) {
+              if (userProfile?.role === 'ortu') {
+                router.replace('/parent');
+              } else if (isProfileComplete(userProfile)) {
                 router.replace('/(tabs)');
               } else {
                 router.replace('/(tabs)/profile');
@@ -79,7 +81,7 @@ export default function LandingPageScreen() {
         setLoading(false);
         triggerEntranceAnimation();
       }
-    }).catch((err) => {
+    }).catch((err: any) => {
       console.warn('Initial auth check warning:', err);
       clearTimeout(safetyTimeout);
       if (isMounted) {
@@ -194,7 +196,7 @@ export default function LandingPageScreen() {
             <TouchableOpacity
               style={styles.btnParentCompact}
               activeOpacity={0.88}
-              onPress={() => setParentModalVisible(true)}
+              onPress={() => router.push('/parent-login')}
             >
               <View style={styles.btnIconBgParent}>
                 <Ionicons name="people" size={22} color="#ffffff" />

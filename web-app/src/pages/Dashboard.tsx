@@ -6,12 +6,16 @@ import {
   BarChart2, UserCheck, Save, XCircle, HeartPulse, FileText, 
   Sparkles, ZoomIn, RotateCcw, Phone, User, 
   Award, School, Home, Briefcase, GraduationCap, Camera, KeyRound, LayoutDashboard, Settings,
-  Printer, MessageCircle, Gamepad2, Copy, ThumbsUp, AlertTriangle, Lightbulb
+  Printer, MessageCircle, Gamepad2, Copy, ThumbsUp, AlertTriangle, Lightbulb,
+  CalendarClock, UserPlus, Edit3
 } from 'lucide-react';
 import {
   loadSchoolLocationConfig,
+  loadMasterData,
   DEFAULT_SCHOOL_CONFIG,
+  DEFAULT_MASTER_DATA,
   type SchoolLocationConfig,
+  type MasterDataConfig,
 } from '../utils/appConfig';
 import { MapContainer, TileLayer, Marker, Popup, useMap } from 'react-leaflet';
 import L from 'leaflet';
@@ -19,6 +23,8 @@ import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContaine
 import KaihLoadingScreen from '../components/KaihLoadingScreen';
 import MapChatDrawer from '../components/MapChatDrawer';
 import QuizStudio from '../components/QuizStudio';
+import { ScheduleManager } from '../components/ScheduleManager';
+import { TeacherStudentManagerModal, type TeacherModalMode } from '../components/TeacherStudentManagerModal';
 
 import icon from 'leaflet/dist/images/marker-icon.png';
 import iconShadow from 'leaflet/dist/images/marker-shadow.png';
@@ -341,18 +347,24 @@ function DemoChartCard({ title, icon, data, type, filterKey, onPick }: {
 }
 
 export default function Dashboard() {
-  const [activeTab, setActiveTabState] = useState<'dashboard' | 'feed' | 'attendance' | 'students' | 'map' | 'quiz' | 'profile'>(() => {
+  const [activeTab, setActiveTabState] = useState<'dashboard' | 'feed' | 'attendance' | 'students' | 'schedule' | 'map' | 'quiz' | 'profile'>(() => {
     const saved = sessionStorage.getItem('BUDI_UTOMO_ACTIVE_TAB');
-    if (saved && ['dashboard', 'feed', 'attendance', 'students', 'map', 'quiz', 'profile'].includes(saved)) {
+    if (saved && ['dashboard', 'feed', 'attendance', 'students', 'schedule', 'map', 'quiz', 'profile'].includes(saved)) {
       return saved as any;
     }
     return 'dashboard';
   });
 
-  const setActiveTab = (tab: 'dashboard' | 'feed' | 'attendance' | 'students' | 'map' | 'quiz' | 'profile') => {
+  const setActiveTab = (tab: 'dashboard' | 'feed' | 'attendance' | 'students' | 'schedule' | 'map' | 'quiz' | 'profile') => {
     sessionStorage.setItem('BUDI_UTOMO_ACTIVE_TAB', tab);
     setActiveTabState(tab);
   };
+
+  const [masterData, setMasterData] = useState<MasterDataConfig>(DEFAULT_MASTER_DATA);
+  const [stuModalMode, setStuModalMode] = useState<TeacherModalMode>(null);
+  const [stuModalTarget, setStuModalTarget] = useState<any | null>(null);
+  const [selectedStuIds, setSelectedStuIds] = useState<string[]>([]);
+  const [teacherToast, setTeacherToast] = useState<string | null>(null);
 
   const [allActivitiesRaw, setAllActivitiesRaw] = useState<any[]>([]);
   const [allStudentsRaw, setAllStudentsRaw] = useState<any[]>([]);
@@ -555,6 +567,7 @@ export default function Dashboard() {
 
   const fetchData = async () => {
     setLoading(true);
+    loadMasterData().then(setMasterData).catch(() => {});
 
     // 1. Fetch Logged-in Teacher Info + Assigned Classes
     try {
@@ -3016,6 +3029,20 @@ export default function Dashboard() {
               </button>
 
               <button
+                onClick={() => setActiveTab('schedule')}
+                className={`w-full flex items-center px-3.5 py-2.5 rounded-2xl font-bold text-xs transition-all text-left cursor-pointer ${
+                  activeTab === 'schedule'
+                    ? 'clay-pill-active text-slate-900'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
+                }`}
+              >
+                <div className={`p-1.5 rounded-xl mr-2.5 ${activeTab === 'schedule' ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200/60 text-slate-600'}`}>
+                  <CalendarClock size={15} />
+                </div>
+                <span className="flex-1">Jadwal Pelajaran</span>
+              </button>
+
+              <button
                 onClick={() => setActiveTab('map')}
                 className={`w-full flex items-center px-3.5 py-2.5 rounded-2xl font-bold text-xs transition-all text-left cursor-pointer ${
                   activeTab === 'map'
@@ -3189,6 +3216,12 @@ export default function Dashboard() {
               className={`px-3 py-1.5 rounded-xl font-bold text-xs shrink-0 ${activeTab === 'students' ? 'clay-btn-coral' : 'clay-btn-white'}`}
             >
               Data Siswa
+            </button>
+            <button
+              onClick={() => setActiveTab('schedule')}
+              className={`px-3 py-1.5 rounded-xl font-bold text-xs shrink-0 ${activeTab === 'schedule' ? 'clay-btn-coral' : 'clay-btn-white'}`}
+            >
+              Jadwal
             </button>
             <button
               onClick={() => setActiveTab('map')}
@@ -4003,19 +4036,49 @@ export default function Dashboard() {
         {/* ================= TAB 3: DAFTAR SISWA ================= */}
         {activeTab === 'students' && (
           <section className="clay-box p-4 sm:p-5 space-y-4">
-            <div className="flex justify-between items-center pb-3 border-b border-slate-100">
+            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 pb-3 border-b border-slate-100">
               <div>
                 <h3 className="font-bold text-slate-900 text-base flex items-center gap-1.5">
                   <Users size={18} className="text-emerald-600" />
                   Data Siswa & Biodata Lengkap
                 </h3>
                 <p className="text-[11px] text-slate-500 mt-0.5">
-                  Daftar siswa terdaftar, riwayat aktivitas 7 KAIH, serta akses biodata yang diinput siswa pada aplikasi mobile.
+                  Daftar siswa terdaftar, riwayat aktivitas 7 KAIH, pengelolaan data siswa oleh guru, serta pembuatan akun orang tua.
                 </p>
               </div>
-              <span className="text-[11px] font-bold text-emerald-800 bg-emerald-50 px-2.5 py-1 rounded-full border border-emerald-200 shrink-0">
-                {filteredStudentList.length} / {students.length} siswa
-              </span>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {!isReadOnly && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStuModalTarget(null);
+                        setStuModalMode('create_student');
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer shadow-xs"
+                    >
+                      <UserPlus size={13} />
+                      <span>Tambah Siswa</span>
+                    </button>
+                    {selectedStuIds.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStuModalTarget(null);
+                          setStuModalMode('bulk_edit');
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer shadow-xs"
+                      >
+                        <Edit3 size={13} />
+                        <span>Edit Massal ({selectedStuIds.length})</span>
+                      </button>
+                    )}
+                  </>
+                )}
+                <span className="text-[11px] font-bold text-emerald-800 bg-emerald-50 px-2.5 py-1 rounded-full border border-emerald-200">
+                  {filteredStudentList.length} / {students.length} siswa
+                </span>
+              </div>
             </div>
 
             {/* Pencarian & Filter Biodata */}
@@ -4094,6 +4157,25 @@ export default function Dashboard() {
               <table className="w-full text-left text-xs">
                 <thead className="bg-[#FAF8F5] text-slate-500 uppercase font-bold text-[9px] border-b border-[#ECE7DE]">
                   <tr>
+                    {!isReadOnly && (
+                      <th className="px-3 py-2.5 w-8">
+                        <input
+                          type="checkbox"
+                          checked={
+                            filteredStudentList.length > 0 &&
+                            filteredStudentList.every((s) => selectedStuIds.includes(s.id))
+                          }
+                          onChange={(e) => {
+                            if (e.target.checked) {
+                              setSelectedStuIds(filteredStudentList.map((s) => s.id));
+                            } else {
+                              setSelectedStuIds([]);
+                            }
+                          }}
+                          className="accent-emerald-600 cursor-pointer"
+                        />
+                      </th>
+                    )}
                     <th className="px-4 py-2.5">Siswa</th>
                     <th className="px-4 py-2.5">Kelas & Jurusan</th>
                     <th className="px-4 py-2.5">NIS / NISN</th>
@@ -4106,7 +4188,7 @@ export default function Dashboard() {
                 <tbody className="divide-y divide-slate-100 font-medium">
                   {filteredStudentList.length === 0 && (
                     <tr>
-                      <td colSpan={7} className="px-4 py-10 text-center text-slate-400">
+                      <td colSpan={isReadOnly ? 7 : 8} className="px-4 py-10 text-center text-slate-400">
                         <Search size={26} className="mx-auto text-slate-300 mb-1.5" />
                         <p className="font-bold text-slate-600 text-xs">Tidak ada siswa yang cocok</p>
                         <button onClick={resetStuFilters} className="mt-2 px-3 py-1 clay-btn-coral font-bold text-[11px] rounded-xl cursor-pointer">
@@ -4120,9 +4202,26 @@ export default function Dashboard() {
                     const realizedActs = studentActs.filter(a => a.kaihStatus === 'REALISASI');
                     const plannedActs = studentActs.filter(a => a.kaihStatus === 'RENCANA');
                     const evalActs = realizedActs.filter(a => a.evaluations.length > 0);
+                    const isChecked = selectedStuIds.includes(student.id);
 
                     return (
                       <tr key={student.id} className="hover:bg-[#FAF8F5]/80 transition-colors">
+                        {!isReadOnly && (
+                          <td className="px-3 py-2.5">
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={(e) => {
+                                if (e.target.checked) {
+                                  setSelectedStuIds((prev) => Array.from(new Set([...prev, student.id])));
+                                } else {
+                                  setSelectedStuIds((prev) => prev.filter((id) => id !== student.id));
+                                }
+                              }}
+                              className="accent-emerald-600 cursor-pointer"
+                            />
+                          </td>
+                        )}
                         <td className="px-4 py-2.5">
                           <div className="flex items-center gap-2.5">
                             {student.photo_url ? (
@@ -4161,7 +4260,7 @@ export default function Dashboard() {
                           </span>
                         </td>
                         <td className="px-4 py-2.5 text-right">
-                          <div className="inline-flex items-center gap-1.5">
+                          <div className="inline-flex items-center gap-1.5 flex-wrap justify-end">
                             <button
                               onClick={() => openStudentBiodata(student)}
                               className="clay-btn-white px-2.5 py-1 font-bold text-[10px] rounded-xl inline-flex items-center cursor-pointer text-emerald-800"
@@ -4169,6 +4268,31 @@ export default function Dashboard() {
                             >
                               <User size={12} className="mr-1 text-emerald-600" /> Biodata
                             </button>
+
+                            {!isReadOnly && (
+                              <>
+                                <button
+                                  onClick={() => {
+                                    setStuModalTarget(student);
+                                    setStuModalMode('edit_student');
+                                  }}
+                                  className="clay-btn-white px-2.5 py-1 font-bold text-[10px] rounded-xl inline-flex items-center cursor-pointer text-blue-700"
+                                  title="Edit Data Siswa"
+                                >
+                                  <Edit3 size={12} className="mr-1 text-blue-600" /> Edit
+                                </button>
+                                <button
+                                  onClick={() => {
+                                    setStuModalTarget(student);
+                                    setStuModalMode('create_parent');
+                                  }}
+                                  className="clay-btn-white px-2.5 py-1 font-bold text-[10px] rounded-xl inline-flex items-center cursor-pointer text-amber-800"
+                                  title="Buat / Atur Akun Orang Tua"
+                                >
+                                  <KeyRound size={12} className="mr-1 text-amber-600" /> Ortu
+                                </button>
+                              </>
+                            )}
 
                             <button
                               onClick={() => openStudentProfile(student)}
@@ -4432,6 +4556,26 @@ export default function Dashboard() {
             </div>
             </div>
           </section>
+        )}
+
+        {/* ================= TAB: JADWAL MATA PELAJARAN ================= */}
+        {activeTab === 'schedule' && (
+          <ScheduleManager
+            classes={
+              !isReadOnly &&
+              teacherAssignedClasses.length > 0 &&
+              !teacherAssignedClasses.includes('SEMUA_KELAS')
+                ? teacherAssignedClasses
+                : Array.from(
+                    new Set([
+                      ...masterData.kelas,
+                      ...(allStudentsRaw.map((st: any) => st.kelas).filter((c: string) => c && c !== '-') as string[]),
+                    ])
+                  )
+            }
+            defaultTeacherName={teacherProfile?.full_name || ''}
+            readOnly={isReadOnly}
+          />
         )}
 
         {/* ================= TAB: KUIS EDUKASI ================= */}
@@ -6588,6 +6732,32 @@ export default function Dashboard() {
           initialText={chatTarget.initialText}
           onClose={() => setChatTarget(null)}
         />
+      )}
+
+      {/* Modal Tambah / Edit / Bulk Siswa & Buat Akun Orang Tua */}
+      <TeacherStudentManagerModal
+        mode={stuModalMode}
+        student={stuModalTarget}
+        selectedStudents={allStudentsRaw.filter((st) => selectedStuIds.includes(st.id))}
+        masterData={masterData}
+        allowedClasses={teacherAssignedClasses}
+        onClose={() => {
+          setStuModalMode(null);
+          setStuModalTarget(null);
+        }}
+        onSuccess={(msg) => {
+          setSelectedStuIds([]);
+          setTeacherToast(msg);
+          setTimeout(() => setTeacherToast(null), 6000);
+          fetchData();
+        }}
+      />
+
+      {teacherToast && (
+        <div className="fixed bottom-6 right-6 z-50 bg-emerald-700 text-white px-4 py-3 rounded-2xl shadow-xl text-xs font-bold flex items-center gap-2">
+          <CheckCircle size={16} />
+          <span>{teacherToast}</span>
+        </div>
       )}
     </div>
   );

@@ -85,8 +85,15 @@ export default function LoginScreen() {
         return;
       }
 
-      // 1. Pastikan record user_profiles ada di database
+      // 1. Cek role: jika akun Orang Tua, arahkan langsung ke Portal Orang Tua (hanya lihat)
       let userProfile = await getUserStudentProfile(true);
+      if (userProfile?.role === 'ortu') {
+        setLoading(false);
+        router.replace('/parent');
+        return;
+      }
+
+      // Pastikan record user_profiles ada di database
       if (!userProfile?.profile) {
         const fullName = data.user.user_metadata?.full_name || cleanEmail.split('@')[0];
         const { data: newProf } = await supabase

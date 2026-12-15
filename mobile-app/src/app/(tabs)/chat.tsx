@@ -20,7 +20,7 @@ import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 import * as FileSystem from 'expo-file-system/legacy';
 import { decode } from 'base64-arraybuffer';
-import { getUserStudentProfile } from '../../utils/userCache';
+import { getUserStudentProfile, getStudentAcademicInfo } from '../../utils/userCache';
 import kaihLogoAsset from '../../../assets/kaih_logo.png';
 import { KaihLoadingScreen } from '../../components/KaihLoadingLogo';
 import { parseAndDeduplicateActivities } from '../../utils/kaihPlanUtils';
@@ -40,10 +40,10 @@ export default function LaporanWeeklyScreen() {
   const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
 
   // Student & Parent Metadata
-  const [parentName, setParentName] = useState('Anton');
-  const [studentName, setStudentName] = useState('Budi Utomo');
-  const [studentNisn, setStudentNisn] = useState('0012345678');
-  const [className, setClassName] = useState('Kelas X - SMA Budi Utomo');
+  const [parentName, setParentName] = useState('Orang Tua / Wali');
+  const [studentName, setStudentName] = useState('-');
+  const [studentNisn, setStudentNisn] = useState('-');
+  const [className, setClassName] = useState('-');
   const [activities, setActivities] = useState<any[]>([]);
 
   // Parent hopes text & digital signature state
@@ -120,29 +120,43 @@ export default function LaporanWeeklyScreen() {
         setStudentName(userProfile.profile.full_name);
       }
 
-      // Fast parallel fetch for parent name & activities
-      if (userProfile?.profile?.id) {
-        supabase
-          .from('students')
-          .select('nisn, nis, notes, guardian_name, parent_name')
-          .eq('profile_id', userProfile.profile.id)
-          .maybeSingle()
-          .then(({ data: stDb }) => {
-            if (stDb) {
-              if (stDb.nisn) setStudentNisn(stDb.nisn);
-              else if (stDb.nis) setStudentNisn(stDb.nis);
+      if (userProfile?.student) {
+        const info = getStudentAcademicInfo(userProfile.student, userProfile.profile);
+        if (info.nisn) setStudentNisn(info.nisn);
+        else if (info.nis) setStudentNisn(info.nis);
+        if (info.badgeLabel && info.badgeLabel !== 'Lengkapi Data Kelas') {
+          setClassName(info.badgeLabel);
+        }
+        if (info.notesObj?.name) {
+          setParentName(String(info.notesObj.name));
+        }
+      }
 
-              let pName = stDb.guardian_name || stDb.parent_name;
-              if (!pName && stDb.notes) {
-                try {
-                  const pNotes = typeof stDb.notes === 'string' ? JSON.parse(stDb.notes) : stDb.notes;
-                  if (pNotes?.name) pName = pNotes.name;
-                } catch (e) {}
+      // Fast parallel fetch for parent name, NISN & class metadata
+      if (userProfile?.profile?.id) {
+        (async () => {
+          try {
+            const { data: stDb } = await supabase
+              .from('students')
+              .select('nisn, nis, education_level, notes')
+              .eq('profile_id', userProfile.profile.id)
+              .maybeSingle();
+
+            if (stDb) {
+              const info = getStudentAcademicInfo(stDb, userProfile.profile);
+              if (info.nisn) setStudentNisn(info.nisn);
+              else if (info.nis) setStudentNisn(info.nis);
+              if (info.badgeLabel && info.badgeLabel !== 'Lengkapi Data Kelas') {
+                setClassName(info.badgeLabel);
               }
-              if (pName) setParentName(pName);
+              if (info.notesObj?.name) {
+                setParentName(String(info.notesObj.name));
+              }
             }
-          })
-          .catch(e => console.log('Fast parent fetch error:', e));
+          } catch (e: any) {
+            console.log('Fast parent fetch error:', e);
+          }
+        })();
       }
 
       await fetchWeeklyActivities();

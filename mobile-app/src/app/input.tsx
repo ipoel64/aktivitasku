@@ -212,6 +212,10 @@ export default function InputActivityScreen() {
     let result: ParsedActivity[] = [];
     try {
       const userProfile = await getUserStudentProfile();
+      if (userProfile?.role === 'ortu') {
+        router.replace('/parent');
+        return [];
+      }
       let studentId = userProfile?.student?.id;
 
       if (!studentId && userProfile?.profile?.id) {
@@ -490,6 +494,10 @@ export default function InputActivityScreen() {
 
     try {
       const userProfile = await getUserStudentProfile();
+      if (userProfile?.role === 'ortu') {
+        router.replace('/parent');
+        return [];
+      }
       let studentId = userProfile?.student?.id;
 
       if (!studentId && userProfile?.profile?.id) {

@@ -2,7 +2,8 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Modal, View, Text, TouchableOpacity, TextInput, ScrollView, StyleSheet, KeyboardAvoidingView, Platform } from 'react-native';
 import * as Notifications from 'expo-notifications';
 import { supabase } from '../utils/supabase';
-import { getUserStudentProfile, getCachedUserStudentProfile } from '../utils/userCache';
+import { getUserStudentProfile, getCachedUserStudentProfile, getStudentAcademicInfo } from '../utils/userCache';
+import { scheduleRemindersForClass } from '../utils/scheduleReminders';
 
 interface Question { q: string; options: string[]; answer: number; explanation?: string }
 interface Quiz {
@@ -44,10 +45,9 @@ export default function LiveCenter() {
   const loadIdentity = useCallback(async (force = false) => {
     try {
       const data = await getUserStudentProfile(force);
-      if (!data?.student) { setStudent(null); return; }
-      let kelas = '';
-      try { kelas = JSON.parse(data.student.notes || '{}').kelas || ''; } catch {}
-      setStudent({ id: data.student.id, name: data.profile?.full_name || 'Siswa', kelas });
+      if (!data?.student || data.role === 'ortu') { setStudent(null); return; }
+      const academic = getStudentAcademicInfo(data.student, data.profile);
+      setStudent({ id: data.student.id, name: data.profile?.full_name || 'Siswa', kelas: academic.kelas });
     } catch { setStudent(null); }
   }, []);
 
@@ -117,6 +117,41 @@ export default function LiveCenter() {
     const poll = setInterval(checkQuizzes, 15000);
     return () => { supabase.removeChannel(ch); clearInterval(poll); };
   }, [student, checkQuizzes]);
+
+  // ---- jadwal pelajaran & persiapan sekolah realtime
+  useEffect(() => {
+    if (!student?.kelas) return;
+    scheduleRemindersForClass(student.kelas).catch(() => {});
+    const onScheduleUpdated = async () => {
+      await scheduleRemindersForClass(student.kelas).catch(() => {});
+      try {
+        await Notifications.scheduleNotificationAsync({
+          content: {
+            title: '📚 Jadwal Pelajaran Diperbarui Guru',
+            body: `Cek jadwal & perlengkapan sekolah kelas ${student.kelas}.`,
+            data: { kind: 'schedule' },
+          },
+          trigger: null,
+        });
+      } catch {}
+    };
+    const ch = supabase
+      .channel(`student-schedule-${student.kelas}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'class_schedules', filter: `class_name=eq.${student.kelas}` },
+        onScheduleUpdated
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'class_daily_preparations', filter: `class_name=eq.${student.kelas}` },
+        onScheduleUpdated
+      )
+      .subscribe();
+    return () => {
+      supabase.removeChannel(ch);
+    };
+  }, [student?.kelas]);
 
   const sendReply = async () => {
     if (!student || !reply.trim()) return;

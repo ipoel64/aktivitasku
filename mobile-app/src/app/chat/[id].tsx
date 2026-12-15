@@ -24,7 +24,7 @@ export default function ChatRoomScreen() {
         schema: 'public',
         table: 'chat_messages',
         filter: `room_id=eq.${id}`
-      }, (payload) => {
+      }, (payload: any) => {
         setMessages((prev) => [...prev, payload.new]);
         setTimeout(() => flatListRef.current?.scrollToEnd(), 100);
       })

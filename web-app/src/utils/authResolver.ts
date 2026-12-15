@@ -6,7 +6,7 @@ import { supabase } from './supabase';
  */
 export async function resolveLoginIdentifier(
   rawInput: string,
-  preferredRole?: 'siswa' | 'guru'
+  preferredRole?: 'siswa' | 'guru' | 'ortu'
 ): Promise<string> {
   const clean = (rawInput || '').trim();
   if (!clean) return '';
@@ -18,21 +18,20 @@ export async function resolveLoginIdentifier(
 
   // 2. Clean digits (remove spaces, dots, dashes)
   const digitsOnly = clean.replace(/[\s.-]/g, '');
+  const lowerNoSpace = clean.toLowerCase().replace(/\s+/g, '');
 
   try {
-    // 3. Search in students table by NISN
-    const { data: stuList } = await supabase
-      .from('students')
-      .select('nisn, user_profiles(user_id, users(email))')
-      .eq('nisn', digitsOnly)
-      .limit(1);
-
-    if (stuList && stuList.length > 0) {
-      const email = (stuList[0].user_profiles as any)?.users?.email;
-      if (email) return String(email).toLowerCase().trim();
+    if (lowerNoSpace.startsWith('ortu.')) {
+      const ortuMail = `${lowerNoSpace}@ortu.budiutomo.id`;
+      const { data: uOrtu } = await supabase
+        .from('users')
+        .select('email')
+        .ilike('email', ortuMail)
+        .maybeSingle();
+      if (uOrtu?.email) return String(uOrtu.email).toLowerCase().trim();
     }
 
-    // 4. Search in teachers table by NIK, NUPTK, or NIP
+    // 3. Check teachers first when logging in on Web Portal
     const { data: teaList } = await supabase
       .from('teachers')
       .select('nik, nuptk, nip, user_profiles(user_id, users(email))')
@@ -44,7 +43,33 @@ export async function resolveLoginIdentifier(
       if (email) return String(email).toLowerCase().trim();
     }
 
-    // 5. Check if student has NISN stored in notes JSON
+    // 4. Check parent account matching ortu.<NISN>@ortu.budiutomo.id or linked child NISN
+    const { data: uOrtuDirect } = await supabase
+      .from('users')
+      .select('email')
+      .ilike('email', `ortu.${digitsOnly}@ortu.budiutomo.id`)
+      .maybeSingle();
+    if (uOrtuDirect?.email) return String(uOrtuDirect.email).toLowerCase().trim();
+
+    // 5. Search in students table by NISN
+    const { data: stuList } = await supabase
+      .from('students')
+      .select('id, nisn, user_profiles(user_id, users(email)), parent_student(parents(user_profiles(users(email))))')
+      .eq('nisn', digitsOnly)
+      .limit(1);
+
+    if (stuList && stuList.length > 0) {
+      if (preferredRole === 'ortu') {
+        const pLinks = (stuList[0] as any)?.parent_student;
+        const firstLink = Array.isArray(pLinks) ? pLinks[0] : pLinks;
+        const pEmail = firstLink?.parents?.user_profiles?.users?.email;
+        if (pEmail) return String(pEmail).toLowerCase().trim();
+      }
+      const email = (stuList[0].user_profiles as any)?.users?.email;
+      if (email) return String(email).toLowerCase().trim();
+    }
+
+    // 6. Check if student has NISN stored in notes JSON
     const { data: notesStuList } = await supabase
       .from('students')
       .select('notes, user_profiles(user_id, users(email))')
@@ -59,7 +84,10 @@ export async function resolveLoginIdentifier(
     console.warn('Gagal mencari akun melalui NISN/NIK:', err);
   }
 
-  // 6. Fallback virtual alias if record not found in query (e.g. direct virtual accounts)
+  // 7. Fallback virtual alias if record not found in query
+  if (preferredRole === 'ortu') {
+    return `ortu.${digitsOnly}@ortu.budiutomo.id`;
+  }
   if (preferredRole === 'siswa') {
     return `${digitsOnly}@siswa.budiutomo.id`;
   }
@@ -67,7 +95,6 @@ export async function resolveLoginIdentifier(
     return `${digitsOnly}@guru.budiutomo.id`;
   }
 
-  // Default fallback for portal login
   return `${digitsOnly}@budiutomo.sch.id`;
 }
 
@@ -80,6 +107,7 @@ export function isVirtualEmail(email?: string | null): boolean {
   return (
     lower.endsWith('@siswa.budiutomo.id') ||
     lower.endsWith('@guru.budiutomo.id') ||
+    lower.endsWith('@ortu.budiutomo.id') ||
     lower.endsWith('@budiutomo.sch.id')
   );
 }

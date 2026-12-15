@@ -4,10 +4,73 @@ export interface UserCacheData {
   user: any;
   profile: any;
   student: any;
+  role?: string;
+}
+
+export interface StudentAcademicInfo {
+  jenjang: string;
+  jurusan: string;
+  kelas: string;
+  nisn: string;
+  nis: string;
+  badgeLabel: string;
+  shortLabel: string;
+  notesObj: Record<string, any>;
 }
 
 let cachedData: UserCacheData | null = null;
 let fetchPromise: Promise<UserCacheData | null> | null = null;
+
+function cleanPlaceholder(val: unknown): string {
+  const s = String(val || '').trim();
+  if (!s || s === '-' || s === '—' || s.toLowerCase() === 'belum pilih kelas') return '';
+  return s;
+}
+
+export function getStudentAcademicInfo(student: any, _profile?: any): StudentAcademicInfo {
+  let notesObj: Record<string, any> = {};
+  try {
+    if (student?.notes) {
+      notesObj = typeof student.notes === 'string' ? JSON.parse(student.notes) : student.notes;
+    }
+  } catch {
+    notesObj = {};
+  }
+
+  let jenjang = cleanPlaceholder(notesObj.jenjang);
+  if (!jenjang && student?.education_level) {
+    if (student.education_level === 'SMP') jenjang = 'SMP Budi Utomo';
+    else if (student.education_level === 'SMA') jenjang = 'SMK Budi Utomo';
+    else jenjang = String(student.education_level).trim();
+  }
+
+  const jurusan = cleanPlaceholder(notesObj.jurusan);
+  const kelas = cleanPlaceholder(notesObj.kelas);
+  const nisn = cleanPlaceholder(student?.nisn);
+  const nis = cleanPlaceholder(student?.nis);
+
+  let badgeLabel = 'Lengkapi Data Kelas';
+  if (kelas && jenjang) {
+    badgeLabel = `${kelas} • ${jenjang}`;
+  } else if (kelas) {
+    badgeLabel = kelas;
+  } else if (jenjang) {
+    badgeLabel = jenjang;
+  }
+
+  const shortLabel = kelas || jenjang || 'Lengkapi Kelas';
+
+  return {
+    jenjang,
+    jurusan,
+    kelas,
+    nisn,
+    nis,
+    badgeLabel,
+    shortLabel,
+    notesObj,
+  };
+}
 
 export function getCachedUserStudentProfile(): UserCacheData | null {
   return cachedData;
@@ -23,6 +86,7 @@ export function syncUserCacheFromProfileData(profileData: any) {
   const student = (Array.isArray(rawStudent) ? rawStudent[0] : rawStudent) || cachedData?.student || null;
   cachedData = {
     user: cachedData?.user || { id: profileData.user_id || profileData.id },
+    role: cachedData?.role || 'siswa',
     profile: {
       id: profileData.id,
       full_name: profileData.full_name,
@@ -50,30 +114,37 @@ export async function getUserStudentProfile(forceRefresh = false): Promise<UserC
 
   fetchPromise = (async () => {
     try {
-      const timeoutPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000));
+      const timeoutPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), 6000));
 
       const queryPromise = (async (): Promise<UserCacheData | null> => {
         const { data: authData } = await supabase.auth.getUser();
         const user = authData?.user;
         if (!user) return null;
 
-        const { data: profile } = await supabase
-          .from('user_profiles')
-          .select('id, full_name, photo_url, phone, address, latitude, longitude, gender, religion, birth_date')
-          .eq('user_id', user.id)
-          .maybeSingle();
+        const [{ data: userRow }, { data: profile }] = await Promise.all([
+          supabase.from('users').select('role').eq('id', user.id).maybeSingle(),
+          supabase
+            .from('user_profiles')
+            .select('id, full_name, photo_url, phone, address, latitude, longitude, gender, religion, birth_date')
+            .eq('user_id', user.id)
+            .maybeSingle(),
+        ]);
 
-        if (!profile) return { user, profile: null, student: null };
+        const role = String(userRow?.role || user.user_metadata?.role || 'siswa').toLowerCase();
+
+        if (!profile) return { user, profile: null, student: null, role };
 
         let student = null;
-        const { data: st1 } = await supabase
-          .from('students')
-          .select('*')
-          .eq('profile_id', profile.id)
-          .maybeSingle();
+        if (role === 'siswa') {
+          const { data: st1 } = await supabase
+            .from('students')
+            .select('*')
+            .eq('profile_id', profile.id)
+            .maybeSingle();
+          student = st1;
+        }
 
-        student = st1;
-        return { user, profile, student };
+        return { user, profile, student, role };
       })();
 
       const result = await Promise.race([queryPromise, timeoutPromise]);
@@ -96,6 +167,9 @@ export function isProfileComplete(userCacheData: UserCacheData | null): boolean 
   if (!userCacheData || !userCacheData.user || !userCacheData.profile) {
     return false;
   }
+  if (userCacheData.role === 'ortu') {
+    return true;
+  }
   const p = userCacheData.profile;
   const rawS = userCacheData.student;
   const s = Array.isArray(rawS) ? rawS[0] : rawS;
@@ -110,11 +184,13 @@ export function isProfileComplete(userCacheData: UserCacheData | null): boolean 
   const hasNisnOrNis = Boolean((s.nisn && String(s.nisn).trim()) || (s.nis && String(s.nis).trim()));
 
   let notesObj: any = {};
-  try { if (s.notes) notesObj = typeof s.notes === 'string' ? JSON.parse(s.notes) : s.notes; } catch (e) {}
+  try {
+    if (s.notes) notesObj = typeof s.notes === 'string' ? JSON.parse(s.notes) : s.notes;
+  } catch {}
 
   const hasEduLevel = Boolean(
     (s.education_level && String(s.education_level).trim()) ||
-    (notesObj.jenjang && String(notesObj.jenjang).trim())
+      (notesObj.jenjang && String(notesObj.jenjang).trim())
   );
   const hasKelas = Boolean(notesObj.kelas && String(notesObj.kelas).trim());
 

@@ -1,114 +1,17 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
-
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-  "Access-Control-Allow-Methods": "POST, OPTIONS",
-};
-
-type UserRole = "siswa" | "guru" | "kepsek" | "yayasan" | "admin";
-type ImportMode = "overwrite" | "fill_empty" | "skip";
-
-interface ImportRowInput {
-  index?: number;
-  full_name: string;
-  email: string;
-  password?: string;
-  role: UserRole;
-  kelas?: string;
-  jurusan?: string;
-  jenjang?: string;
-  extra?: string; // NISN for siswa, Mapel for guru
-  nik?: string;
-  position?: string;
-  teacherClasses?: string[];
-}
-
-interface RowResult {
-  index?: number;
-  email: string;
-  status: "success" | "updated" | "skipped" | "error";
-  message: string;
-  userId?: string;
-}
-
-const VALID_ROLES = new Set<UserRole>(["siswa", "guru", "kepsek", "yayasan", "admin"]);
-
-function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: {
-      ...corsHeaders,
-      "Content-Type": "application/json",
-    },
-  });
-}
-
-function isPlaceholder(val?: string | null): boolean {
-  const s = String(val || "").trim().toLowerCase();
-  return !s || s === "-" || s === "—" || s === "belum pilih kelas" || s === "tanpa nama" || s === "smk/smp budi utomo";
-}
-
-function isValidEmail(email: string): boolean {
-  return /^[^\s@]+@[^\s@]+\.[a-zA-Z]{2,}$/.test(email);
-}
-
-function isSmpClassName(cls: string): boolean {
-  return /kelas\s*(vii|viii|ix|7|8|9)/i.test(cls) || /^(vii|viii|ix|7|8|9)[a-z0-9\s-]*$/i.test(cls.trim());
-}
-
-function parseTeacherClassesFromRow(tRow: any): string[] {
-  if (!tRow?.certifications) return [];
-  try {
-    const parsed = typeof tRow.certifications === "string"
-      ? JSON.parse(tRow.certifications)
-      : tRow.certifications;
-    if (Array.isArray(parsed?.assigned_classes)) {
-      return parsed.assigned_classes.filter(Boolean);
-    }
-    if (Array.isArray(parsed)) {
-      return parsed.filter(Boolean);
-    }
-  } catch {
-    // ignore invalid JSON
-  }
-  return [];
-}
-
-function parseInputTeacherClasses(rawKelas?: string, explicit?: string[]): string[] {
-  if (Array.isArray(explicit) && explicit.length > 0) {
-    return explicit.map((s) => s.trim()).filter(Boolean);
-  }
-  const cleaned = String(rawKelas || "").trim();
-  if (!cleaned) return [];
-  if (/^semua[\s_]*kelas$/i.test(cleaned)) return ["SEMUA_KELAS"];
-  return cleaned
-    .split(/[;|,]/)
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .map((s) => (/^semua[\s_]*kelas$/i.test(s) ? "SEMUA_KELAS" : s));
-}
-
-function parseStudentNotes(sRow: any): Record<string, any> {
-  if (!sRow?.notes) return {};
-  try {
-    return typeof sRow.notes === "string" ? JSON.parse(sRow.notes) : sRow.notes;
-  } catch {
-    return {};
-  }
-}
-
-function friendlyDbError(err: any): string {
-  const msg = String(err?.message || err || "Terjadi kesalahan database");
-  if (err?.code === "23505" || msg.includes("duplicate key")) {
-    if (msg.toLowerCase().includes("nisn")) return "NISN sudah digunakan akun siswa lain";
-    if (msg.toLowerCase().includes("nik")) return "NIK sudah digunakan akun guru lain";
-    if (msg.toLowerCase().includes("email")) return "Email sudah digunakan akun lain";
-    return "Data duplikat pada kolom unik (Email/NISN/NIK)";
-  }
-  return msg;
-}
+import {
+  UserRole,
+  ImportMode,
+  ImportRowInput,
+  RowResult,
+  corsHeaders,
+  VALID_ROLES,
+  jsonResponse,
+  isValidEmail,
+  friendlyDbError,
+} from "./types.ts";
+import { syncProfileAndRoleTables } from "./sync.ts";
 
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
@@ -140,7 +43,6 @@ Deno.serve(async (req: Request) => {
       },
     });
 
-    // 1. Verify caller identity & strict admin role
     const {
       data: { user: caller },
       error: callerErr,
@@ -156,14 +58,15 @@ Deno.serve(async (req: Request) => {
       .eq("id", caller.id)
       .maybeSingle();
 
-    if (roleErr || !callerProfile || callerProfile.role !== "admin" || callerProfile.is_active === false) {
+    const isCallerAdmin = callerProfile?.role === "admin";
+    const isCallerGuru = callerProfile?.role === "guru";
+    if (roleErr || !callerProfile || (!isCallerAdmin && !isCallerGuru) || callerProfile.is_active === false) {
       return jsonResponse(
-        { error: "Akses ditolak. Hanya Administrator aktif yang diizinkan menjalankan impor akun." },
+        { error: "Akses ditolak. Hanya Administrator atau Guru aktif yang diizinkan mengelola akun." },
         403
       );
     }
 
-    // 2. Parse request body
     const payload = await req.json();
     const mode: ImportMode = ["overwrite", "fill_empty", "skip"].includes(payload?.mode)
       ? payload.mode
@@ -178,7 +81,19 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ error: "Maksimal 50 akun per batch permintaan." }, 400);
     }
 
-    // Lazy cache of Auth users by email (only loaded if an orphan auth user is encountered)
+    if (isCallerGuru) {
+      const hasForbiddenRole = rows.some((r) => {
+        const normalizedRole = VALID_ROLES.has(r.role) ? r.role : "siswa";
+        return normalizedRole !== "siswa" && normalizedRole !== "ortu";
+      });
+      if (hasForbiddenRole) {
+        return jsonResponse(
+          { error: "Akses ditolak. Guru hanya diizinkan mengelola akun Siswa dan Orang Tua." },
+          403
+        );
+      }
+    }
+
     let authEmailMap: Map<string, string> | null = null;
     const findAuthUserIdByEmail = async (emailLower: string): Promise<string | null> => {
       if (!authEmailMap) {
@@ -200,232 +115,6 @@ Deno.serve(async (req: Request) => {
       return authEmailMap.get(emailLower) ?? null;
     };
 
-    const syncProfileAndRoleTables = async (
-      userId: string,
-      existingUser: { id: string; email: string; role: string; is_active?: boolean },
-      row: ImportRowInput,
-      syncMode: "overwrite" | "fill_empty" | "create"
-    ): Promise<{ updated: boolean; message: string }> => {
-      const targetRole: UserRole =
-        syncMode === "fill_empty" && VALID_ROLES.has(existingUser.role as UserRole)
-          ? (existingUser.role as UserRole)
-          : row.role;
-
-      let changed = syncMode === "create";
-
-      // 1. public.users
-      if (syncMode === "create") {
-        const { error: uErr } = await adminClient.from("users").upsert({
-          id: userId,
-          email: existingUser.email,
-          role: targetRole,
-          is_active: true,
-        });
-        if (uErr) throw uErr;
-      } else if (
-        syncMode === "overwrite" &&
-        (existingUser.role !== targetRole || existingUser.is_active === false)
-      ) {
-        const { error: uErr } = await adminClient
-          .from("users")
-          .update({ role: targetRole, is_active: true })
-          .eq("id", userId);
-        if (uErr) throw uErr;
-        changed = true;
-      }
-
-      // 2. public.user_profiles
-      const fullNameClean = (row.full_name || "").trim();
-      const { data: existingProf } = await adminClient
-        .from("user_profiles")
-        .select("id, full_name")
-        .eq("user_id", userId)
-        .maybeSingle();
-
-      let profileId = existingProf?.id as string | undefined;
-      if (!profileId) {
-        const { data: newProf, error: pErr } = await adminClient
-          .from("user_profiles")
-          .upsert(
-            {
-              user_id: userId,
-              full_name: fullNameClean || existingUser.email.split("@")[0],
-            },
-            { onConflict: "user_id" }
-          )
-          .select("id")
-          .single();
-        if (pErr) throw pErr;
-        profileId = newProf.id;
-        changed = true;
-      } else if (fullNameClean) {
-        const shouldUpdateName =
-          syncMode === "create" ||
-          (syncMode === "overwrite"
-            ? existingProf?.full_name !== fullNameClean
-            : isPlaceholder(existingProf?.full_name));
-        if (shouldUpdateName) {
-          const { error: pUpdErr } = await adminClient
-            .from("user_profiles")
-            .update({ full_name: fullNameClean })
-            .eq("id", profileId);
-          if (pUpdErr) throw pUpdErr;
-          changed = true;
-        }
-      }
-
-      // 3. Role-specific tables
-      if (targetRole === "siswa" && profileId) {
-        const { data: sRow } = await adminClient
-          .from("students")
-          .select("*")
-          .eq("profile_id", profileId)
-          .maybeSingle();
-
-        const existingNotes = parseStudentNotes(sRow);
-        const curKelas = String(existingNotes.kelas || "").trim();
-        const curJurusan = String(existingNotes.jurusan || "").trim();
-        const curJenjang = String(existingNotes.jenjang || "").trim();
-        const curNisn = String(sRow?.nisn || "").trim();
-
-        const rowKelas = String(row.kelas || "").trim();
-        const rowJurusan = String(row.jurusan || "").trim();
-        const rowJenjang = String(row.jenjang || "").trim();
-        const rowNisn = String(row.extra || "").trim();
-
-        const inferredSmp = isSmpClassName(rowKelas || curKelas);
-
-        let nextKelas = curKelas;
-        let nextJenjang = curJenjang;
-        let nextJurusan = curJurusan;
-        let nextNisn: string | null = curNisn || null;
-
-        if (syncMode === "create" || syncMode === "overwrite") {
-          nextKelas = rowKelas || curKelas || (inferredSmp ? "Kelas VII" : "XI Bisnis Digital");
-          nextJenjang = rowJenjang || curJenjang || (inferredSmp ? "SMP Budi Utomo" : "SMK Budi Utomo");
-          nextJurusan = rowJurusan || curJurusan || (inferredSmp ? "Umum (SMP)" : "Bisnis Digital");
-          nextNisn = rowNisn || curNisn || null;
-        } else {
-          // fill_empty
-          if (isPlaceholder(curKelas) && rowKelas) nextKelas = rowKelas;
-          if (isPlaceholder(curJenjang) && rowJenjang) nextJenjang = rowJenjang;
-          if (isPlaceholder(curJurusan) && rowJurusan) nextJurusan = rowJurusan;
-          if (isPlaceholder(curNisn) && rowNisn) nextNisn = rowNisn;
-        }
-
-        const eduLevel =
-          nextJenjang.toUpperCase().includes("SMP") || isSmpClassName(nextKelas) ? "SMP" : "SMA";
-
-        const studentChanged =
-          syncMode === "create" ||
-          !sRow?.id ||
-          nextKelas !== curKelas ||
-          nextJurusan !== curJurusan ||
-          nextJenjang !== curJenjang ||
-          (nextNisn || "") !== curNisn ||
-          sRow?.education_level !== eduLevel;
-
-        if (studentChanged) {
-          const updatedNotes = {
-            ...existingNotes,
-            jenjang: nextJenjang,
-            kelas: nextKelas,
-            jurusan: nextJurusan,
-          };
-
-          const { error: sErr } = await adminClient.from("students").upsert(
-            {
-              profile_id: profileId,
-              nisn: nextNisn,
-              education_level: eduLevel,
-              notes: JSON.stringify(updatedNotes),
-            },
-            { onConflict: "profile_id" }
-          );
-          if (sErr) throw sErr;
-          changed = true;
-        }
-      } else if (targetRole === "guru" && profileId) {
-        const { data: tRow } = await adminClient
-          .from("teachers")
-          .select("*")
-          .eq("profile_id", profileId)
-          .maybeSingle();
-
-        const existingClasses = parseTeacherClassesFromRow(tRow);
-        const inputClasses = parseInputTeacherClasses(row.kelas, row.teacherClasses);
-        const curNik = String(tRow?.nik || "").trim();
-        const curSubjects = String(tRow?.subjects || "").trim();
-        const curPosition = String(tRow?.position || "").trim();
-
-        const rowNik = String(row.nik || "").trim();
-        const rowSubjects = String(row.extra || "").trim();
-        const rowPosition = String(row.position || "").trim();
-
-        let nextClasses = existingClasses;
-        let nextNik: string | null = curNik || null;
-        let nextSubjects: string | null = curSubjects || null;
-        let nextPosition = curPosition || "Guru / Wali Kelas";
-
-        if (syncMode === "create" || syncMode === "overwrite") {
-          nextClasses =
-            inputClasses.length > 0
-              ? inputClasses
-              : existingClasses.length > 0
-              ? existingClasses
-              : ["SEMUA_KELAS"];
-          nextNik = rowNik || curNik || null;
-          nextSubjects = rowSubjects || curSubjects || null;
-          nextPosition = rowPosition || curPosition || "Guru / Wali Kelas";
-        } else {
-          if (existingClasses.length === 0 && inputClasses.length > 0) nextClasses = inputClasses;
-          if (isPlaceholder(curNik) && rowNik) nextNik = rowNik;
-          if (isPlaceholder(curSubjects) && rowSubjects) nextSubjects = rowSubjects;
-        }
-
-        const teacherChanged =
-          syncMode === "create" ||
-          !tRow?.id ||
-          JSON.stringify(nextClasses) !== JSON.stringify(existingClasses) ||
-          (nextNik || "") !== curNik ||
-          (nextSubjects || "") !== curSubjects ||
-          nextPosition !== curPosition;
-
-        if (teacherChanged) {
-          const { error: tErr } = await adminClient.from("teachers").upsert(
-            {
-              profile_id: profileId,
-              nik: nextNik,
-              subjects: nextSubjects,
-              position: nextPosition,
-              certifications: JSON.stringify({
-                assigned_classes: nextClasses,
-                updated_at: new Date().toISOString(),
-              }),
-            },
-            { onConflict: "profile_id" }
-          );
-          if (tErr) throw tErr;
-          changed = true;
-        }
-      }
-
-      if (syncMode === "create") {
-        return { updated: true, message: "Akun baru berhasil dibuat" };
-      }
-      if (!changed) {
-        return {
-          updated: false,
-          message: syncMode === "fill_empty" ? "Sudah lengkap (tidak berubah)" : "Data sudah sama",
-        };
-      }
-      return {
-        updated: true,
-        message: syncMode === "overwrite" ? "Data ditimpa & diperbarui" : "Kolom kosong dilengkapi",
-      };
-    };
-
-    // 3. Process each row sequentially inside the batch (fast, server-side, zero rate limits)
     const results: RowResult[] = [];
 
     for (const rawRow of rows) {
@@ -439,6 +128,12 @@ Deno.serve(async (req: Request) => {
           effectiveEmail = cleanNisn
             ? `${cleanNisn}@siswa.budiutomo.id`
             : `${Date.now()}_${Math.floor(Math.random() * 10000)}@siswa.budiutomo.id`;
+        } else if (role === "ortu") {
+          const cleanChildNisn = String(row.childNisn || row.extra || "").replace(/\D/g, "");
+          const cleanName = String(row.full_name || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+          effectiveEmail = cleanChildNisn
+            ? `ortu.${cleanChildNisn}@ortu.budiutomo.id`
+            : `${cleanName || "ortu"}${Math.floor(Math.random() * 10000)}@ortu.budiutomo.id`;
         } else {
           const cleanNik = String(row.nik || "").replace(/\D/g, "");
           const cleanName = String(row.full_name || "").toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -459,7 +154,6 @@ Deno.serve(async (req: Request) => {
           continue;
         }
 
-        // Find existing user in public.users (by email, then NISN, then NIK)
         let existingUser: any = null;
 
         const { data: byEmail } = await adminClient
@@ -529,7 +223,7 @@ Deno.serve(async (req: Request) => {
             passwordResetNote = " + Password direset";
           }
 
-          const syncRes = await syncProfileAndRoleTables(existingUser.id, existingUser, row, mode);
+          const syncRes = await syncProfileAndRoleTables(adminClient, existingUser.id, existingUser, row, mode);
           const didChange = syncRes.updated || Boolean(passwordResetNote);
 
           results.push({
@@ -542,7 +236,6 @@ Deno.serve(async (req: Request) => {
           continue;
         }
 
-        // Brand-new account -> create via Auth Admin API (ZERO rate limit & auto email_confirm!)
         const cleanPassword = String(row.password || "").trim();
         if (cleanPassword.length < 6) {
           results.push({
@@ -558,18 +251,14 @@ Deno.serve(async (req: Request) => {
           email: effectiveEmail,
           password: cleanPassword,
           email_confirm: true,
-          user_metadata: { full_name: (row.full_name || "").trim() },
+          user_metadata: { full_name: (row.full_name || "").trim(), role },
         });
 
         if (createErr) {
           const errStr = String(createErr.message || "");
           const isDupAuth = /already\s+(been\s+)?registered|already\s+exists|duplicate/i.test(errStr);
+          if (!isDupAuth) throw createErr;
 
-          if (!isDupAuth) {
-            throw createErr;
-          }
-
-          // Recover orphan Auth user (exists in auth.users, not yet in public.users)
           if (mode === "skip") {
             results.push({
               index: row.index,
@@ -581,9 +270,7 @@ Deno.serve(async (req: Request) => {
           }
 
           const orphanAuthId = await findAuthUserIdByEmail(effectiveEmail);
-          if (!orphanAuthId) {
-            throw createErr;
-          }
+          if (!orphanAuthId) throw createErr;
 
           if (overwritePassword && cleanPassword.length >= 6) {
             await adminClient.auth.admin.updateUserById(orphanAuthId, { password: cleanPassword });
@@ -598,6 +285,7 @@ Deno.serve(async (req: Request) => {
           if (uUpsertErr) throw uUpsertErr;
 
           await syncProfileAndRoleTables(
+            adminClient,
             orphanAuthId,
             { id: orphanAuthId, email: effectiveEmail, role, is_active: true },
             row,
@@ -620,6 +308,7 @@ Deno.serve(async (req: Request) => {
         }
 
         await syncProfileAndRoleTables(
+          adminClient,
           newUserId,
           { id: newUserId, email: effectiveEmail, role, is_active: true },
           row,

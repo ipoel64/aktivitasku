@@ -14,6 +14,13 @@ import { decode } from 'base64-arraybuffer';
 import { useTheme } from '../../theme/colors';
 import { KaihLoadingScreen } from '../../components/KaihLoadingLogo';
 import { clearUserCache, syncUserCacheFromProfileData, getUserStudentProfile } from '../../utils/userCache';
+import {
+  loadMasterData,
+  MasterDataConfig,
+  DEFAULT_MASTER_DATA,
+  inferKelasForSelection,
+  inferJurusanForJenjang,
+} from '../../utils/masterData';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
@@ -226,6 +233,8 @@ export default function ProfileScreen() {
   const [uploading, setUploading] = useState(false);
   const [uploadingHousePhoto, setUploadingHousePhoto] = useState(false);
   const [profileData, setProfileData] = useState<any>(null);
+  const [masterData, setMasterData] = useState<MasterDataConfig>(DEFAULT_MASTER_DATA);
+  const [showAllKelas, setShowAllKelas] = useState(false);
   const wasIncompleteRef = useRef(false);
 
   // Helper sinkronisasi state, cache global, & auto-redirect ke Dashboard saat baru mencapai 100%
@@ -294,6 +303,8 @@ export default function ProfileScreen() {
     try {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) return;
+
+      loadMasterData(true).then(setMasterData).catch(() => {});
 
       const { data, error } = await supabase
         .from('user_profiles')
@@ -572,7 +583,7 @@ export default function ProfileScreen() {
   function openEditModal(field: EditField) {
     setEditField(field);
     
-    if (field.type === 'select-with-other' || field.type === 'select') {
+    if (field.type === 'select-with-other') {
       const isInOptions = field.options?.includes(field.value);
       if (!isInOptions && field.value && field.value !== '-' && field.value !== '') {
         setEditValue('Lainnya');
@@ -581,6 +592,9 @@ export default function ProfileScreen() {
         setEditValue(field.value === '-' ? '' : field.value);
         setEditOtherValue('');
       }
+    } else if (field.type === 'select') {
+      setEditValue(field.value === '-' ? '' : field.value);
+      setEditOtherValue('');
     } else {
       setEditValue(field.value === '-' ? '' : field.value);
       setEditOtherValue('');
@@ -875,14 +889,11 @@ export default function ProfileScreen() {
     addressDisplay = `${profileData.address}\n📍 (${profileData.latitude.toFixed(5)}, ${profileData.longitude.toFixed(5)})`;
   }
 
+  const getJurusanOptions = () => inferJurusanForJenjang(masterData.jurusan, jenjangText);
+
   const getKelasOptions = () => {
-    if (jenjangText === 'SMP Budi Utomo') return OPTIONS.kelasSMP;
-    if (jenjangText === 'SMK Budi Utomo') {
-      if (notesData.jurusan && OPTIONS.kelasSMK[notesData.jurusan]) {
-        return OPTIONS.kelasSMK[notesData.jurusan];
-      }
-    }
-    return [];
+    const inferred = inferKelasForSelection(masterData.kelas, jenjangText, notesData.jurusan, showAllKelas);
+    return inferred.length > 0 ? inferred : masterData.kelas;
   };
 
   // Helper untuk edit
@@ -1033,9 +1044,9 @@ export default function ProfileScreen() {
             <InfoRow icon="male-female-outline" label="Jenis Kelamin" value={genderText} colors={colors}
               onEdit={ed('gender', 'Jenis Kelamin (L/P)', genderText, 'user_profiles', { type: 'select', options: OPTIONS.gender })} />
             <InfoRow icon="book-outline" label="Agama" value={profileData.religion || '-'} colors={colors}
-              onEdit={ed('religion', 'Agama', profileData.religion || '', 'user_profiles', { type: 'select', options: OPTIONS.religion })} />
+              onEdit={ed('religion', 'Agama', profileData.religion || '', 'user_profiles', { type: 'select', options: masterData.agama })} />
             <InfoRow icon="flag-outline" label="Suku / Etnis" value={notesData.suku || '-'} colors={colors}
-              onEdit={ed('suku', 'Suku / Etnis', notesData.suku || '', 'notes', { type: 'select-with-other', options: OPTIONS.suku })} />
+              onEdit={ed('suku', 'Suku / Etnis', notesData.suku || '', 'notes', { type: 'select-with-other', options: masterData.suku })} />
             <InfoRow icon="calendar-outline" label="Tanggal Lahir" value={birthDateFormatted} colors={colors}
               onEdit={openDatePickerModal} />
             <InfoRow icon="call-outline" label="No. Telepon" value={profileData.phone || '-'} colors={colors}
@@ -1090,19 +1101,23 @@ export default function ProfileScreen() {
             <InfoRow icon="card-outline" label="NIS" value={studentData.nis || '-'} colors={colors} 
               onEdit={ed('nis', 'NIS', studentData.nis || '', 'students', { keyboardType: 'numeric' })} />
             <InfoRow icon="layers-outline" label="Jenjang" value={jenjangText} colors={colors}
-              onEdit={ed('education_level', 'Jenjang', jenjangText, 'students', { type: 'select', options: OPTIONS.jenjang })} />
+              onEdit={ed('education_level', 'Jenjang', jenjangText, 'students', { type: 'select', options: masterData.jenjang })} />
             {isSMK && (
               <InfoRow icon="construct-outline" label="Jurusan" value={jurusanText} colors={colors}
-                onEdit={ed('jurusan', 'Jurusan / Konsentrasi Keahlian', jurusanText, 'notes', { type: 'select', options: OPTIONS.jurusan })} />
+                onEdit={ed('jurusan', 'Jurusan / Konsentrasi Keahlian', jurusanText, 'notes', { type: 'select', options: getJurusanOptions() })} />
             )}
             <InfoRow icon="people-outline" label="Kelas" value={kelasText} colors={colors}
               onEdit={() => {
-                const opts = getKelasOptions();
-                if (opts.length === 0) {
-                  Alert.alert('Perhatian', isSMK ? 'Silakan pilih Jurusan terlebih dahulu.' : 'Silakan pilih Jenjang terlebih dahulu.');
-                  return;
-                }
-                openEditModal({ key: 'kelas', label: 'Kelas', value: kelasText, table: 'notes', type: 'select', options: opts });
+                setShowAllKelas(false);
+                const opts = inferKelasForSelection(masterData.kelas, jenjangText, notesData.jurusan, false);
+                openEditModal({
+                  key: 'kelas',
+                  label: 'Kelas',
+                  value: kelasText,
+                  table: 'notes',
+                  type: 'select-with-other',
+                  options: [...(opts.length > 0 ? opts : masterData.kelas), 'Lainnya'],
+                });
               }} />
           </SectionCard>
 
@@ -1299,6 +1314,37 @@ export default function ProfileScreen() {
                 {/* SELECT / OPTIONS UI */}
                 {(editField?.type === 'select' || editField?.type === 'select-with-other') && editField?.options ? (
                   <View style={styles.optionsWrapper}>
+                    {editField.key === 'kelas' && (
+                      <TouchableOpacity
+                        onPress={() => {
+                          const nextShowAll = !showAllKelas;
+                          setShowAllKelas(nextShowAll);
+                          const updatedOpts = inferKelasForSelection(
+                            masterData.kelas,
+                            jenjangText,
+                            notesData.jurusan,
+                            nextShowAll
+                          );
+                          setEditField((prev) =>
+                            prev ? { ...prev, options: [...updatedOpts, 'Lainnya'] } : prev
+                          );
+                        }}
+                        style={{
+                          alignSelf: 'flex-start',
+                          backgroundColor: '#eff6ff',
+                          borderColor: '#bfdbfe',
+                          borderWidth: 1,
+                          paddingHorizontal: 12,
+                          paddingVertical: 6,
+                          borderRadius: 999,
+                          marginBottom: 8,
+                        }}
+                      >
+                        <Text style={{ fontSize: 12, fontWeight: '700', color: '#2563eb' }}>
+                          {showAllKelas ? 'Filter Sesuai Jenjang & Jurusan' : 'Lihat Semua Kelas dari Admin'}
+                        </Text>
+                      </TouchableOpacity>
+                    )}
                     {editField.options.map((opt, idx) => {
                       const isSelected = editValue === opt || (opt === 'Laki-laki' && editValue === 'L') || (opt === 'Perempuan' && editValue === 'P');
                       return (

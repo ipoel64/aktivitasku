@@ -141,10 +141,10 @@ export default function Login() {
           return;
         }
 
-        const allowedRoles = ['admin', 'guru', 'kepsek', 'yayasan'];
+        const allowedRoles = ['admin', 'guru', 'kepsek', 'yayasan', 'ortu'];
         if (!allowedRoles.includes(userData?.role)) {
           await supabase.auth.signOut();
-          setError('Akun Siswa digunakan pada Aplikasi Mobile AKTIVITASKU. Portal Web ini khusus untuk Admin, Guru, Kepala Sekolah, dan Yayasan.');
+          setError('Akun Siswa digunakan pada Aplikasi Mobile AKTIVITASKU. Portal Web ini khusus untuk Admin, Guru, Orang Tua, Kepala Sekolah, dan Yayasan.');
           refreshCaptcha();
         }
       }

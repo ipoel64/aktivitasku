@@ -20,7 +20,14 @@ import { useTheme } from '../../theme/colors';
 import kaihLogoAsset from '../../../assets/kaih_logo.png';
 import { WebView } from 'react-native-webview';
 import { KaihLoadingScreen } from '../../components/KaihLoadingLogo';
-import { getUserStudentProfile, isProfileComplete } from '../../utils/userCache';
+import { getUserStudentProfile, isProfileComplete, getStudentAcademicInfo } from '../../utils/userCache';
+import {
+  fetchClassScheduleAndPrep,
+  getIsoWeekday,
+  scheduleRemindersForClass,
+  summarizeDailyPreparation,
+  DAY_NAMES_ID,
+} from '../../utils/scheduleReminders';
 import {
   KAIH_CATEGORY_ICON_CONFIG,
   DEFAULT_CATEGORY_IMAGES,
@@ -91,8 +98,10 @@ const FloatingStatusBadge = React.memo(({ status }: { status: { label: string; c
       ])
     );
     animation.start();
-    return () => animation.stop();
+
+  return () => animation.stop();
   }, [floatAnim]);
+
 
   return (
     <Animated.View style={[
@@ -127,7 +136,8 @@ const KaihMarqueeTicker = React.memo(() => {
       })
     );
     anim.start();
-    return () => anim.stop();
+
+  return () => anim.stop();
   }, [contentWidth]);
 
   const habits = [
@@ -164,6 +174,7 @@ const KaihMarqueeTicker = React.memo(() => {
       <Text style={{ color: isDark ? 'rgba(255,255,255,0.4)' : 'rgba(0,0,0,0.3)', marginRight: 16, fontWeight: 'bold', fontSize: 10 }}>✦</Text>
     </View>
   );
+
 
   return (
     <View style={{
@@ -206,6 +217,13 @@ export default function DashboardScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [profile, setProfile] = useState<any>(null);
+  const [student, setStudent] = useState<any>(null);
+  const [scheduleSummary, setScheduleSummary] = useState<{
+    dayLabel: string;
+    count: number;
+    uniform: string;
+    books: string;
+  } | null>(null);
   const [activities, setActivities] = useState<any[]>([]);
   const [currentTime, setCurrentTime] = useState(new Date());
   const [attendanceStatus, setAttendanceStatus] = useState({ label: 'Belum Absen', color: '#9ca3af' });
@@ -253,7 +271,8 @@ export default function DashboardScreen() {
     const timer = setInterval(() => {
       setCurrentTime(new Date());
     }, 1000);
-    return () => clearInterval(timer);
+
+  return () => clearInterval(timer);
   }, []);
 
   useFocusEffect(
@@ -292,6 +311,26 @@ export default function DashboardScreen() {
 
       if (userProfile.student) {
         const studentData = userProfile.student;
+        setStudent(studentData);
+        const info = getStudentAcademicInfo(studentData, userProfile.profile);
+        if (info.kelas) {
+          scheduleRemindersForClass(info.kelas).catch(() => {});
+          fetchClassScheduleAndPrep(info.kelas)
+            .then(({ schedules, preparations }) => {
+              const todayIso = getIsoWeekday();
+              const targetDay = todayIso === 7 ? 1 : todayIso;
+              const lessons = schedules.filter((s) => s.day_of_week === targetDay);
+              const prep = preparations.find((p) => p.day_of_week === targetDay);
+              const sum = summarizeDailyPreparation(lessons, prep);
+              setScheduleSummary({
+                dayLabel: DAY_NAMES_ID[targetDay - 1] || 'Hari Ini',
+                count: lessons.length,
+                uniform: sum.uniform,
+                books: sum.books,
+              });
+            })
+            .catch(() => {});
+        }
         const { data: actData, error: actError } = await supabase
           .from('activities')
           .select('*, evaluations(rating, comment)')
@@ -422,6 +461,8 @@ export default function DashboardScreen() {
     return currentTime.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) + ' WIB';
   };
 
+  const academicInfo = getStudentAcademicInfo(student, profile);
+
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
       <StatusBar barStyle="light-content" backgroundColor={colors.primary} />
@@ -434,7 +475,7 @@ export default function DashboardScreen() {
               Hai, <Text style={styles.nameTextInline}>{profile?.full_name || 'Budi'}</Text> 👋
             </Text>
             <View style={[styles.badgeContainer, { marginTop: 3 }]}>
-              <Text style={styles.badgeText}>Kelas X • SMA Budi Utomo</Text>
+              <Text style={styles.badgeText} numberOfLines={1}>{academicInfo.badgeLabel}</Text>
             </View>
           </View>
           <View style={styles.avatarContainer}>
@@ -600,7 +641,8 @@ export default function DashboardScreen() {
           const tomorrowCats = new Set(tomorrowActs.map(a => matchKaihCategoryKey(a.title)).filter(Boolean));
           const pctToday = todayProgress.total > 0 ? Math.min(100, Math.round((todayProgress.done / todayProgress.total) * 100)) : 0;
 
-          return (
+
+  return (
             <View style={{
               backgroundColor: isDark ? 'rgba(30, 41, 59, 0.90)' : '#ffffff',
               borderRadius: 16,
@@ -679,6 +721,57 @@ export default function DashboardScreen() {
           );
         })()}
 
+        {/* Kartu Ringkas Jadwal Pelajaran & Persiapan Sekolah */}
+        <TouchableOpacity
+          activeOpacity={0.85}
+          onPress={() => router.push('/schedule')}
+          style={{
+            backgroundColor: isDark ? 'rgba(30, 41, 59, 0.90)' : '#ffffff',
+            borderRadius: 16,
+            padding: 13,
+            marginBottom: 14,
+            borderWidth: 1,
+            borderColor: isDark ? 'rgba(255,255,255,0.12)' : '#dbeafe',
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 12,
+            elevation: 2,
+          }}
+        >
+          <View
+            style={{
+              width: 42,
+              height: 42,
+              borderRadius: 12,
+              backgroundColor: isDark ? '#1e3a8a' : '#eff6ff',
+              justifyContent: 'center',
+              alignItems: 'center',
+            }}
+          >
+            <Ionicons name="book-outline" size={21} color="#2563eb" />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={{ fontSize: 13, fontWeight: '800', color: colors.text }}>
+              Jadwal Pelajaran {scheduleSummary ? `(${scheduleSummary.dayLabel})` : 'Sekolah'}
+            </Text>
+            <Text style={{ fontSize: 11.5, color: colors.textSecondary, marginTop: 2 }} numberOfLines={2}>
+              {scheduleSummary && (scheduleSummary.count > 0 || scheduleSummary.uniform || scheduleSummary.books)
+                ? `${scheduleSummary.count} Mapel${scheduleSummary.uniform ? ` • 👕 ${scheduleSummary.uniform}` : ''}${scheduleSummary.books ? ` • 📚 ${scheduleSummary.books}` : ''}`
+                : 'Ketuk untuk lihat tabel jadwal mapel, seragam & buku persiapan'}
+            </Text>
+          </View>
+          <View
+            style={{
+              backgroundColor: '#2563eb',
+              paddingHorizontal: 10,
+              paddingVertical: 6,
+              borderRadius: 10,
+            }}
+          >
+            <Text style={{ color: '#ffffff', fontSize: 11, fontWeight: '800' }}>Tabel</Text>
+          </View>
+        </TouchableOpacity>
+
         {/* Daftar Aktivitas Timeline */}
         <View style={styles.timelineContainer}>
           {activities
@@ -750,7 +843,8 @@ export default function DashboardScreen() {
                 }
               }
 
-              return (
+
+  return (
                 <View key={item.id}>
                   {/* Header Grup Tanggal (Tampil 1x jika di hari yang sama) */}
                   {showDateHeader && (
@@ -824,7 +918,8 @@ export default function DashboardScreen() {
                           const displayPhoto = isUserUploadedPhoto 
                             ? item.photo_url 
                             : (DEFAULT_CATEGORY_IMAGES[catName] || DEFAULT_CATEGORY_IMAGES['Bangun Pagi']);
-                          return (
+
+  return (
                             <TouchableOpacity onPress={() => setPreviewImage(displayPhoto)}>
                               <Image source={{ uri: displayPhoto }} style={styles.activityThumbnail} resizeMode="cover" />
                             </TouchableOpacity>
@@ -837,7 +932,8 @@ export default function DashboardScreen() {
                         (() => {
                           const eligibility = getRealizationEligibility(item.activity_date);
                           if (eligibility === 'too_old') {
-                            return (
+
+  return (
                               <View style={{
                                 backgroundColor: isDark ? 'rgba(255,255,255,0.06)' : '#f1f5f9',
                                 borderWidth: 1,
@@ -858,7 +954,8 @@ export default function DashboardScreen() {
                           }
                           if (eligibility === 'ok') {
                             const isToday = item.activity_date === todayStr;
-                            return (
+
+  return (
                               <TouchableOpacity
                                 style={{
                                   backgroundColor: isToday ? '#eff6ff' : '#fffbeb',
@@ -1006,7 +1103,8 @@ export default function DashboardScreen() {
                     const displayPhoto = isUserUploadedPhoto 
                       ? selectedActivity.photo_url 
                       : (DEFAULT_CATEGORY_IMAGES[catName] || DEFAULT_CATEGORY_IMAGES['Bangun Pagi']);
-                    return (
+
+  return (
                       <TouchableOpacity onPress={() => setPreviewImage(displayPhoto)} activeOpacity={0.8}>
                         <Image source={{ uri: displayPhoto }} style={{ width: '100%', height: 110, borderRadius: 10 }} resizeMode="cover" />
                         <Text style={{ fontSize: 9.5, color: colors.primary, textAlign: 'center', marginTop: 2 }}>Perbesar 🔍</Text>
@@ -1106,7 +1204,8 @@ export default function DashboardScreen() {
                   st = numR > 5 ? Math.round(numR / 20) : numR;
                 }
 
-                return (
+
+  return (
                   <View style={[styles.detailEvalBox, { backgroundColor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.03)' }]}>
                     <Text style={{ fontSize: 13, fontWeight: 'bold', color: colors.text, marginBottom: 6 }}>Hasil Penilaian Guru:</Text>
                     <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 8 }}>
@@ -1180,7 +1279,8 @@ export default function DashboardScreen() {
                   ? new Date(attendanceDetail.created_at).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) + ' WIB' 
                   : currentTime.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) + ' WIB');
 
-              return (
+
+  return (
                 <View style={[styles.detailEvalBox, { backgroundColor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.03)', gap: 10 }]}>
                   <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                     <Text style={{ fontSize: 12, color: colors.textSecondary }}>Tanggal Absen:</Text>

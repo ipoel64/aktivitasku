@@ -108,7 +108,12 @@ async function runSync(activities: ParsedActivity[]): Promise<number> {
 
   try {
     const granted = await ensureReminderPermission();
-    await N.cancelAllScheduledNotificationsAsync();
+    const existing = await N.getAllScheduledNotificationsAsync().catch(() => []);
+    for (const item of existing || []) {
+      if (item?.content?.data?.kind !== 'schedule') {
+        await N.cancelScheduledNotificationAsync(item.identifier).catch(() => {});
+      }
+    }
     if (!granted) return 0;
 
     const now = Date.now();
@@ -136,7 +141,7 @@ async function runSync(activities: ParsedActivity[]): Promise<number> {
             body: `${act.description} (${timeLabel} WIB). Jangan lupa isi ceklis realisasinya ya.`,
             sound: 'default',
             priority: N.AndroidNotificationPriority?.MAX ?? 'max',
-            data: { planId: String(act.id), activityDate: act.activity_date },
+            data: { kind: 'kaih', planId: String(act.id), activityDate: act.activity_date },
           },
           trigger: {
             type: N.SchedulableTriggerInputTypes?.DATE ?? 'date',
@@ -177,7 +182,9 @@ export async function cancelAllKaihReminders() {
  * Mendengarkan ketukan pada notifikasi pengingat. `onOpen` menerima planId kegiatan terkait.
  * Mengembalikan fungsi untuk berhenti mendengarkan.
  */
-export function listenReminderTaps(onOpen: (planId?: string) => void): () => void {
+export function listenReminderTaps(
+  onOpen: (payload: { kind?: string; planId?: string }) => void
+): () => void {
   const N = getNotifications();
   if (!N) return () => {};
 
@@ -188,7 +195,10 @@ export function listenReminderTaps(onOpen: (planId?: string) => void): () => voi
       if (id && handledIds.has(id)) return;
       if (id) handledIds.add(id);
       const data = response?.notification?.request?.content?.data || {};
-      onOpen(data.planId ? String(data.planId) : undefined);
+      onOpen({
+        kind: data.kind ? String(data.kind) : undefined,
+        planId: data.planId ? String(data.planId) : undefined,
+      });
     } catch {}
   };
 
